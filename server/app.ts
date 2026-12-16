@@ -9,6 +9,9 @@ import { settingsRouter } from './routes/settings.js';
 import { productsRouter } from './routes/products.js';
 import { customersRouter } from './routes/customers.js';
 import { suppliersRouter } from './routes/suppliers.js';
+import { invoicesRouter } from './routes/invoices.js';
+import { inventoryRouter } from './routes/inventory.js';
+import { purchasesRouter } from './routes/purchases.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
 export function createApp() {
@@ -43,6 +46,9 @@ export function createApp() {
   app.use('/api/products', productsRouter);
   app.use('/api/customers', customersRouter);
   app.use('/api/suppliers', suppliersRouter);
+  app.use('/api/invoices', invoicesRouter);
+  app.use('/api/inventory', inventoryRouter);
+  app.use('/api/purchases', purchasesRouter);
 
   // Unknown API route handler
   app.use('/api', (_req, res) => {

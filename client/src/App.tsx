@@ -10,6 +10,11 @@ import { SettingsPage } from '@/pages/SettingsPage';
 import { ProductsPage } from '@/pages/ProductsPage';
 import { CustomersPage } from '@/pages/CustomersPage';
 import { SuppliersPage } from '@/pages/SuppliersPage';
+import { NewBillPage } from '@/pages/NewBillPage';
+import { InvoicesPage } from '@/pages/InvoicesPage';
+import { InvoiceDetailPage } from '@/pages/InvoiceDetailPage';
+import { InventoryPage } from '@/pages/InventoryPage';
+import { PurchasesPage } from '@/pages/PurchasesPage';
 import { ModuleShellPage } from '@/pages/ModuleShellPage';
 
 export function App() {
@@ -37,37 +42,12 @@ export function App() {
                   />
                 }
               />
-              <Route
-                path="billing/new"
-                element={
-                  <ModuleShellPage
-                    title="New GST Tax Invoice"
-                    phase="Scheduled for Phase 3"
-                    description="Create Indian GST invoices with intra-state CGST/SGST and inter-state IGST, batch selection, automatic stock deduction, and A4 PDF generation."
-                  />
-                }
-              />
-              <Route
-                path="invoices"
-                element={
-                  <ModuleShellPage
-                    title="All Invoices"
-                    phase="Scheduled for Phase 3"
-                    description="Manage draft, finalized, and cancelled GST invoices, credit/debit notes, PDF downloads, and WhatsApp/Email sharing."
-                  />
-                }
-              />
+              <Route path="billing/new" element={<NewBillPage />} />
+              <Route path="billing/edit/:id" element={<NewBillPage />} />
+              <Route path="invoices" element={<InvoicesPage />} />
+              <Route path="invoices/:id" element={<InvoiceDetailPage />} />
               <Route path="products" element={<ProductsPage />} />
-              <Route
-                path="inventory"
-                element={
-                  <ModuleShellPage
-                    title="Batch-Wise Inventory & Stock Ledger"
-                    phase="Scheduled for Phase 3"
-                    description="Monitor batch stock, low-stock and out-of-stock alerts, authorized adjustments, and complete stock movement history."
-                  />
-                }
-              />
+              <Route path="inventory" element={<InventoryPage />} />
               <Route path="customers" element={<CustomersPage />} />
               <Route
                 path="payments"
@@ -79,16 +59,7 @@ export function App() {
                   />
                 }
               />
-              <Route
-                path="purchases"
-                element={
-                  <ModuleShellPage
-                    title="Purchases & Stock Inward"
-                    phase="Scheduled for Phase 3"
-                    description="Record supplier purchase invoices, upload purchase PDFs, and automatically add batch stock into inventory."
-                  />
-                }
-              />
+              <Route path="purchases" element={<PurchasesPage />} />
               <Route path="suppliers" element={<SuppliersPage />} />
               <Route
                 path="reports"
