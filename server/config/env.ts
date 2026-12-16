@@ -1,0 +1,49 @@
+import 'dotenv/config';
+import { z } from 'zod';
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  PORT: z.coerce.number().int().positive().default(4000),
+  DATABASE_URL: z.string().optional(),
+  DIRECT_DATABASE_URL: z.string().optional(),
+  JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters').optional(),
+  JWT_EXPIRES_IN: z.string().default('7d'),
+  APP_URL: z.string().default('http://localhost:5173'),
+  OWNER_NAME: z.string().default('MONAPATI Venkata Narsimha Rao'),
+  OWNER_EMAIL: z.string().email().default('Sirienterprises4997@gmail.com'),
+  OWNER_INITIAL_PASSWORD: z.string().optional(),
+  OWNER_RECOVERY_KEY: z.string().optional(),
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  SMTP_SECURE: z
+    .string()
+    .transform((v) => v === 'true')
+    .default('false'),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  SMTP_FROM: z.string().default('SIRI ENTERPRISES <Sirienterprises4997@gmail.com>'),
+});
+
+const parsed = envSchema.safeParse(process.env);
+
+if (!parsed.success) {
+  console.error('Invalid environment configuration:', parsed.error.flatten().fieldErrors);
+  throw new Error('Invalid environment variables. Check .env against .env.example.');
+}
+
+export const env = parsed.data;
+
+export function getJwtSecret(): string {
+  if (env.JWT_SECRET && env.JWT_SECRET.length >= 16) {
+    return env.JWT_SECRET;
+  }
+  if (env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET environment variable is required in production.');
+  }
+  // Safe dev-only ephemeral fallback; production strictly throws above
+  return 'siri-enterprises-dev-only-jwt-secret-key-do-not-use-in-prod';
+}
+
+export function isSmtpConfigured(): boolean {
+  return Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
+}
