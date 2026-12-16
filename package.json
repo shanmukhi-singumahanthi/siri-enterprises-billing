@@ -16,7 +16,8 @@
     "db:push": "drizzle-kit push",
     "db:seed": "tsx server/db/seed.ts",
     "db:studio": "drizzle-kit studio",
-    "test:phase1": "tsx server/tests/phase1.verify.ts"
+    "test:phase1": "tsx server/tests/phase1.verify.ts",
+    "test:phase2": "tsx server/tests/phase2.verify.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

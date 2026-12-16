@@ -1,0 +1,1045 @@
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  Building2,
+  Landmark,
+  Tags,
+  DatabaseBackup,
+  ShieldCheck,
+  Save,
+  Upload,
+  Plus,
+  Trash2,
+  Download,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  Lock,
+  History,
+} from 'lucide-react';
+import { apiRequest } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
+import { INDIAN_STATES } from '@shared/types';
+
+interface CompanySettingsData {
+  id: number;
+  companyName: string;
+  tagline: string;
+  partnerBrand: string;
+  ownerName: string;
+  businessCategory: string;
+  addressLine1: string;
+  city: string;
+  district: string;
+  state: string;
+  stateCode: string;
+  pincode: string;
+  country: string;
+  phonePrimary: string;
+  phoneSecondary: string | null;
+  emailPrimary: string;
+  emailSecondary: string | null;
+  gstin: string;
+  msmeNumber: string;
+  logoUrl: string | null;
+  partnerLogoUrl: string | null;
+  bankName: string | null;
+  bankBranch: string | null;
+  bankAccountNumber: string | null;
+  bankIfsc: string | null;
+  bankAccountHolder: string | null;
+  upiId: string | null;
+  invoicePrefix: string;
+  invoiceNumberFormat: string;
+  defaultPaymentTerms: string;
+  defaultGstRate: string;
+  defaultLowStockThreshold: number;
+  invoiceDeclaration: string;
+  invoiceTerms: string;
+  availableUnits: string[];
+  gstRates: number[];
+}
+
+interface ProductCategory {
+  id: string;
+  name: string;
+  description: string | null;
+}
+
+interface AuditLogRow {
+  id: string;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  ipAddress: string | null;
+  createdAt: string;
+}
+
+type TabKey = 'company' | 'billing' | 'categories' | 'backup' | 'security';
+
+export function SettingsPage() {
+  const { user, refreshStatus } = useAuth();
+  const [activeTab, setActiveTab] = useState<TabKey>('company');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
+
+  const [form, setForm] = useState<CompanySettingsData | null>(null);
+  const [unitsText, setUnitsText] = useState('');
+  const [gstRatesText, setGstRatesText] = useState('');
+  const [categories, setCategories] = useState<ProductCategory[]>([]);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatDesc, setNewCatDesc] = useState('');
+  const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
+
+  // Change password state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
+
+  // Restore state
+  const [restoring, setRestoring] = useState(false);
+
+  async function loadSettings() {
+    setLoading(true);
+    try {
+      const data = await apiRequest<{
+        settings: CompanySettingsData;
+        categories: ProductCategory[];
+      }>('/api/settings');
+      setForm(data.settings);
+      setUnitsText((data.settings.availableUnits || []).join(', '));
+      setGstRatesText((data.settings.gstRates || []).join(', '));
+      setCategories(data.categories);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to load company settings.',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadSettings();
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'security') {
+      apiRequest<{ logs: AuditLogRow[] }>('/api/settings/audit-logs?limit=40')
+        .then((res) => setAuditLogs(res.logs))
+        .catch(() => {});
+    }
+  }, [activeTab]);
+
+  function handleLogoUpload(field: 'logoUrl' | 'partnerLogoUrl', e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file || !form) return;
+    if (file.size > 1_000_000) {
+      setFeedback({ type: 'error', text: 'Logo image must be under 1 MB.' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setForm((prev) => (prev ? { ...prev, [field]: String(reader.result) } : prev));
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function handleSaveSettings(e: FormEvent) {
+    e.preventDefault();
+    if (!form) return;
+    setFeedback(null);
+    setSaving(true);
+    try {
+      const parsedUnits = unitsText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const parsedRates = gstRatesText
+        .split(',')
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isFinite(n) && n >= 0 && n <= 28);
+
+      const res = await apiRequest<{ message: string; settings: CompanySettingsData }>(
+        '/api/settings',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            ...form,
+            defaultGstRate: Number(form.defaultGstRate),
+            availableUnits: parsedUnits.length ? parsedUnits : ['Nos', 'Pcs', 'Set', 'Box'],
+            gstRates: parsedRates.length ? parsedRates : [0, 5, 12, 18, 28],
+          }),
+        }
+      );
+      setForm(res.settings);
+      setUnitsText(res.settings.availableUnits.join(', '));
+      setGstRatesText(res.settings.gstRates.join(', '));
+      await refreshStatus();
+      setFeedback({ type: 'success', text: res.message });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to save settings.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleAddCategory(e: FormEvent) {
+    e.preventDefault();
+    if (!newCatName.trim()) return;
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ category: ProductCategory }>('/api/settings/categories', {
+        method: 'POST',
+        body: JSON.stringify({ name: newCatName.trim(), description: newCatDesc.trim() || null }),
+      });
+      setCategories((prev) =>
+        [...prev, res.category].sort((a, b) => a.name.localeCompare(b.name))
+      );
+      setNewCatName('');
+      setNewCatDesc('');
+      setFeedback({ type: 'success', text: `Category "${res.category.name}" added.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to add category.',
+      });
+    }
+  }
+
+  async function handleDeleteCategory(id: string, name: string) {
+    if (!confirm(`Delete category "${name}"?`)) return;
+    setFeedback(null);
+    try {
+      await apiRequest(`/api/settings/categories/${id}`, { method: 'DELETE' });
+      setCategories((prev) => prev.filter((c) => c.id !== id));
+      setFeedback({ type: 'success', text: `Category "${name}" deleted.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to delete category.',
+      });
+    }
+  }
+
+  async function handleChangePassword(e: FormEvent) {
+    e.preventDefault();
+    setFeedback(null);
+    if (newPassword !== confirmPassword) {
+      setFeedback({ type: 'error', text: 'New password and confirmation do not match.' });
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setFeedback({ type: 'success', text: res.message });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to change password.',
+      });
+    } finally {
+      setChangingPassword(false);
+    }
+  }
+
+  async function handleRestoreFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!confirm('Restore master records from this backup file? Existing records will be preserved safely.')) {
+      e.target.value = '';
+      return;
+    }
+    setRestoring(true);
+    setFeedback(null);
+    try {
+      const text = await file.text();
+      const backup = JSON.parse(text);
+      const res = await apiRequest<{ message: string }>('/api/settings/restore', {
+        method: 'POST',
+        body: JSON.stringify({ confirmRestore: true, backup }),
+      });
+      setFeedback({ type: 'success', text: res.message });
+      await loadSettings();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Invalid backup file or restore failed.',
+      });
+    } finally {
+      setRestoring(false);
+      e.target.value = '';
+    }
+  }
+
+  if (loading || !form) {
+    return (
+      <div className="flex items-center justify-center py-20 text-slate-500">
+        <Loader2 className="h-6 w-6 animate-spin text-navy-900" />
+        <span className="ml-2 text-sm">Loading settings...</span>
+      </div>
+    );
+  }
+
+  const tabs: Array<{ key: TabKey; label: string; icon: typeof Building2 }> = [
+    { key: 'company', label: 'Company & Branding', icon: Building2 },
+    { key: 'billing', label: 'Bank, GST & Invoice', icon: Landmark },
+    { key: 'categories', label: 'Categories', icon: Tags },
+    { key: 'backup', label: 'Backup & Restore', icon: DatabaseBackup },
+    { key: 'security', label: 'Owner Security', icon: ShieldCheck },
+  ];
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold text-navy-900">Business Settings</h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Update SIRI ENTERPRISES profile, logos, GST &amp; bank details, invoice format, product
+          categories, backups, and Owner security.
+        </p>
+      </div>
+
+      {/* Tab Strip */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+        {tabs.map(({ key, label, icon: Icon }) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => {
+              setActiveTab(key);
+              setFeedback(null);
+            }}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${
+              activeTab === key
+                ? 'bg-navy-900 text-white shadow-xs'
+                : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <Icon className="h-4 w-4" />
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {feedback && (
+        <div
+          className={`flex items-start gap-2.5 rounded-lg border p-3.5 text-sm ${
+            feedback.type === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-red-200 bg-red-50 text-red-700'
+          }`}
+        >
+          {feedback.type === 'success' ? (
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+          ) : (
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {(activeTab === 'company' || activeTab === 'billing') && (
+        <form onSubmit={handleSaveSettings} className="space-y-6">
+          {activeTab === 'company' && (
+            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-6">
+              {/* Branding Preview */}
+              <div className="grid gap-6 md:grid-cols-2 rounded-lg border border-slate-100 bg-slate-50 p-4">
+                <div className="flex items-center gap-4">
+                  <div className="flex h-16 w-20 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5">
+                    <img
+                      src={form.logoUrl || '/siri-logo.svg'}
+                      alt="SIRI ENTERPRISES Logo"
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                      Main Company Logo (SIRI ENTERPRISES)
+                    </p>
+                    <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                      <Upload className="h-3.5 w-3.5" />
+                      Upload Logo
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => handleLogoUpload('logoUrl', e)}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-4">
+                  <div className="flex h-16 w-36 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5">
+                    <img
+                      src={form.partnerLogoUrl || '/hardik-badge.svg'}
+                      alt="Partner Brand Logo"
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                      Partner Brand Badge
+                    </p>
+                    <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                      <Upload className="h-3.5 w-3.5" />
+                      Upload Badge
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => handleLogoUpload('partnerLogoUrl', e)}
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Company Name *
+                  </label>
+                  <input
+                    required
+                    value={form.companyName}
+                    onChange={(e) => setForm({ ...form, companyName: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Owner Name *
+                  </label>
+                  <input
+                    required
+                    value={form.ownerName}
+                    onChange={(e) => setForm({ ...form, ownerName: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Tagline
+                  </label>
+                  <input
+                    value={form.tagline}
+                    onChange={(e) => setForm({ ...form, tagline: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Partner / Associate Brand
+                  </label>
+                  <input
+                    value={form.partnerBrand}
+                    onChange={(e) => setForm({ ...form, partnerBrand: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Business Category
+                  </label>
+                  <input
+                    value={form.businessCategory}
+                    onChange={(e) => setForm({ ...form, businessCategory: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    GSTIN *
+                  </label>
+                  <input
+                    required
+                    maxLength={15}
+                    value={form.gstin}
+                    onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    MSME / Udyam Registration Number
+                  </label>
+                  <input
+                    value={form.msmeNumber}
+                    onChange={(e) => setForm({ ...form, msmeNumber: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Primary Phone *
+                  </label>
+                  <input
+                    required
+                    value={form.phonePrimary}
+                    onChange={(e) => setForm({ ...form, phonePrimary: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Secondary Phone
+                  </label>
+                  <input
+                    value={form.phoneSecondary || ''}
+                    onChange={(e) => setForm({ ...form, phoneSecondary: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Primary Email *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={form.emailPrimary}
+                    onChange={(e) => setForm({ ...form, emailPrimary: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Orders / Secondary Email
+                  </label>
+                  <input
+                    type="email"
+                    value={form.emailSecondary || ''}
+                    onChange={(e) => setForm({ ...form, emailSecondary: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Full Business Address *
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    value={form.addressLine1}
+                    onChange={(e) => setForm({ ...form, addressLine1: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    City *
+                  </label>
+                  <input
+                    required
+                    value={form.city}
+                    onChange={(e) => setForm({ ...form, city: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    District *
+                  </label>
+                  <input
+                    required
+                    value={form.district}
+                    onChange={(e) => setForm({ ...form, district: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    Registered State (for CGST/SGST vs IGST) *
+                  </label>
+                  <select
+                    value={form.stateCode}
+                    onChange={(e) => {
+                      const st = INDIAN_STATES.find((s) => s.code === e.target.value);
+                      if (st) setForm({ ...form, state: st.name, stateCode: st.code });
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {INDIAN_STATES.map((st) => (
+                      <option key={st.code} value={st.code}>
+                        {st.code} - {st.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    PIN Code *
+                  </label>
+                  <input
+                    required
+                    value={form.pincode}
+                    onChange={(e) => setForm({ ...form, pincode: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'billing' && (
+            <div className="space-y-6">
+              <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+                <h2 className="text-base font-semibold text-navy-900">
+                  Bank &amp; Payment Details (Printed on GST Invoices)
+                </h2>
+                <div className="mt-4 grid gap-4 md:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Account Holder Name
+                    </label>
+                    <input
+                      value={form.bankAccountHolder || ''}
+                      onChange={(e) => setForm({ ...form, bankAccountHolder: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Bank Name
+                    </label>
+                    <input
+                      value={form.bankName || ''}
+                      onChange={(e) => setForm({ ...form, bankName: e.target.value })}
+                      placeholder="e.g. Catholic Syrian Bank / SBI"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Account Number
+                    </label>
+                    <input
+                      value={form.bankAccountNumber || ''}
+                      onChange={(e) => setForm({ ...form, bankAccountNumber: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      IFSC Code
+                    </label>
+                    <input
+                      value={form.bankIfsc || ''}
+                      onChange={(e) =>
+                        setForm({ ...form, bankIfsc: e.target.value.toUpperCase() })
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Branch Name
+                    </label>
+                    <input
+                      value={form.bankBranch || ''}
+                      onChange={(e) => setForm({ ...form, bankBranch: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      UPI ID (Optional)
+                    </label>
+                    <input
+                      value={form.upiId || ''}
+                      onChange={(e) => setForm({ ...form, upiId: e.target.value })}
+                      placeholder="e.g. sirienterprises@upi"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+                <h2 className="text-base font-semibold text-navy-900">
+                  Invoice Format, GST &amp; Stock Defaults
+                </h2>
+                <div className="mt-4 grid gap-4 md:grid-cols-3">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Invoice Prefix *
+                    </label>
+                    <input
+                      required
+                      value={form.invoicePrefix}
+                      onChange={(e) => setForm({ ...form, invoicePrefix: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Invoice Number Format *
+                    </label>
+                    <input
+                      required
+                      value={form.invoiceNumberFormat}
+                      onChange={(e) => setForm({ ...form, invoiceNumberFormat: e.target.value })}
+                      placeholder="SE/{FY}/{SEQ}"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Default Payment Terms
+                    </label>
+                    <input
+                      value={form.defaultPaymentTerms}
+                      onChange={(e) => setForm({ ...form, defaultPaymentTerms: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Default GST Rate (%)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      max={28}
+                      value={form.defaultGstRate}
+                      onChange={(e) => setForm({ ...form, defaultGstRate: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Configured GST Slabs (comma-separated)
+                    </label>
+                    <input
+                      value={gstRatesText}
+                      onChange={(e) => setGstRatesText(e.target.value)}
+                      placeholder="0, 5, 12, 18, 28"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Default Low Stock Alert Threshold
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={form.defaultLowStockThreshold}
+                      onChange={(e) =>
+                        setForm({ ...form, defaultLowStockThreshold: Number(e.target.value) })
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="md:col-span-3">
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Available Units (comma-separated)
+                    </label>
+                    <input
+                      value={unitsText}
+                      onChange={(e) => setUnitsText(e.target.value)}
+                      placeholder="Nos, Pcs, Set, Box, Pair, Pack"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="md:col-span-3">
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Invoice Declaration
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={form.invoiceDeclaration}
+                      onChange={(e) => setForm({ ...form, invoiceDeclaration: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="md:col-span-3">
+                    <label className="block text-xs font-semibold uppercase text-slate-600">
+                      Terms &amp; Conditions
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={form.invoiceTerms}
+                      onChange={(e) => setForm({ ...form, invoiceTerms: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-2 rounded-lg bg-navy-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              {saving ? 'Saving Settings...' : 'Save Settings'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {activeTab === 'categories' && (
+        <div className="grid gap-6 lg:grid-cols-3">
+          <form
+            onSubmit={handleAddCategory}
+            className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-4 h-fit"
+          >
+            <h2 className="text-base font-semibold text-navy-900">Add Product Category</h2>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600">
+                Category Name *
+              </label>
+              <input
+                required
+                value={newCatName}
+                onChange={(e) => setNewCatName(e.target.value)}
+                placeholder="e.g. DHS/DCS Implants"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600">
+                Description
+              </label>
+              <textarea
+                rows={2}
+                value={newCatDesc}
+                onChange={(e) => setNewCatDesc(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800"
+            >
+              <Plus className="h-4 w-4" />
+              Add Category
+            </button>
+          </form>
+
+          <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+            <div className="border-b border-slate-200 px-5 py-3.5">
+              <h2 className="text-sm font-semibold text-navy-900">
+                Product Categories ({categories.length})
+              </h2>
+            </div>
+            <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
+              {categories.map((cat) => (
+                <div
+                  key={cat.id}
+                  className="flex items-center justify-between gap-4 px-5 py-3 hover:bg-slate-50"
+                >
+                  <div>
+                    <p className="text-sm font-medium text-slate-900">{cat.name}</p>
+                    {cat.description && (
+                      <p className="text-xs text-slate-500">{cat.description}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteCategory(cat.id, cat.name)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                    title="Delete category"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
+              {categories.length === 0 && (
+                <p className="p-6 text-center text-sm text-slate-500">No categories yet.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'backup' && (
+        <div className="grid gap-6 md:grid-cols-2">
+          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+            <h2 className="text-base font-semibold text-navy-900">Export Full Database Backup</h2>
+            <p className="mt-1.5 text-sm text-slate-600">
+              Download a complete JSON snapshot of your Neon PostgreSQL business data (products,
+              batches, customers, suppliers, invoices, purchases, payments, and stock history).
+            </p>
+            <a
+              href="/api/settings/backup"
+              className="mt-5 inline-flex items-center gap-2 rounded-lg bg-navy-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-navy-800"
+            >
+              <Download className="h-4 w-4" />
+              Download JSON Backup
+            </a>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+            <h2 className="text-base font-semibold text-navy-900">Restore from JSON Backup</h2>
+            <p className="mt-1.5 text-sm text-slate-600">
+              Safely restore master records (categories, suppliers, products, batches, customers)
+              from a SIRI ENTERPRISES backup file. Existing records and owner login are preserved.
+            </p>
+            <label className="mt-5 inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+              {restoring ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Upload className="h-4 w-4" />
+              )}
+              {restoring ? 'Restoring Backup...' : 'Select Backup JSON File'}
+              <input
+                type="file"
+                accept="application/json,.json"
+                disabled={restoring}
+                className="hidden"
+                onChange={handleRestoreFile}
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'security' && (
+        <div className="space-y-6">
+          <div className="grid gap-6 md:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+              <div className="flex items-center gap-2 text-navy-900">
+                <ShieldCheck className="h-5 w-5" />
+                <h2 className="text-base font-semibold">Single Owner Account</h2>
+              </div>
+              <dl className="mt-4 space-y-3 text-sm">
+                <div>
+                  <dt className="text-xs font-semibold uppercase text-slate-500">Owner Name</dt>
+                  <dd className="mt-0.5 font-medium text-slate-900">{user?.fullName}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-semibold uppercase text-slate-500">Email</dt>
+                  <dd className="mt-0.5 font-medium text-slate-900">{user?.email}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-semibold uppercase text-slate-500">Last Sign-In</dt>
+                  <dd className="mt-0.5 text-slate-700">
+                    {user?.lastLoginAt
+                      ? new Date(user.lastLoginAt).toLocaleString('en-IN')
+                      : 'Active session'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <form
+              onSubmit={handleChangePassword}
+              className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-3"
+            >
+              <div className="flex items-center gap-2 text-navy-900">
+                <Lock className="h-5 w-5" />
+                <h2 className="text-base font-semibold">Change Owner Password</h2>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600">
+                  Current Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600">
+                  New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600">
+                  Confirm New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={changingPassword}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
+              >
+                {changingPassword && <Loader2 className="h-4 w-4 animate-spin" />}
+                Update Password
+              </button>
+            </form>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+            <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3.5">
+              <History className="h-4 w-4 text-navy-900" />
+              <h2 className="text-sm font-semibold text-navy-900">Recent Security &amp; Audit Logs</h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-600 uppercase">
+                  <tr>
+                    <th className="px-4 py-2.5">Timestamp</th>
+                    <th className="px-4 py-2.5">Action</th>
+                    <th className="px-4 py-2.5">Module</th>
+                    <th className="px-4 py-2.5">IP Address</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {auditLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-2.5 text-slate-600">
+                        {new Date(log.createdAt).toLocaleString('en-IN')}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono font-medium text-navy-900">
+                        {log.action}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-700">{log.entityType}</td>
+                      <td className="px-4 py-2.5 text-slate-500">{log.ipAddress || '—'}</td>
+                    </tr>
+                  ))}
+                  {auditLogs.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                        No audit events recorded yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -6,7 +6,10 @@ import { LoginPage } from '@/pages/LoginPage';
 import { SetupOwnerPage } from '@/pages/SetupOwnerPage';
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage';
 import { ResetPasswordPage } from '@/pages/ResetPasswordPage';
-import { SettingsPhase1Page } from '@/pages/SettingsPhase1Page';
+import { SettingsPage } from '@/pages/SettingsPage';
+import { ProductsPage } from '@/pages/ProductsPage';
+import { CustomersPage } from '@/pages/CustomersPage';
+import { SuppliersPage } from '@/pages/SuppliersPage';
 import { ModuleShellPage } from '@/pages/ModuleShellPage';
 
 export function App() {
@@ -54,16 +57,7 @@ export function App() {
                   />
                 }
               />
-              <Route
-                path="products"
-                element={
-                  <ModuleShellPage
-                    title="Ortho Products Catalogue"
-                    phase="Scheduled for Phase 2"
-                    description="Manage orthopaedic instruments, screws, plates, and implants with part numbers, sizes, diameters, lengths, materials, HSN codes, and CSV/Excel import-export."
-                  />
-                }
-              />
+              <Route path="products" element={<ProductsPage />} />
               <Route
                 path="inventory"
                 element={
@@ -74,16 +68,7 @@ export function App() {
                   />
                 }
               />
-              <Route
-                path="customers"
-                element={
-                  <ModuleShellPage
-                    title="Hospitals, Doctors & Customers"
-                    phase="Scheduled for Phase 2"
-                    description="Manage hospitals, clinics, doctors, GSTINs, billing/shipping addresses, invoice histories, and outstanding balances."
-                  />
-                }
-              />
+              <Route path="customers" element={<CustomersPage />} />
               <Route
                 path="payments"
                 element={
@@ -104,16 +89,7 @@ export function App() {
                   />
                 }
               />
-              <Route
-                path="suppliers"
-                element={
-                  <ModuleShellPage
-                    title="Suppliers Directory"
-                    phase="Scheduled for Phase 2"
-                    description="Manage ortho implant & surgical instrument suppliers, GSTINs, contact details, and purchase histories."
-                  />
-                }
-              />
+              <Route path="suppliers" element={<SuppliersPage />} />
               <Route
                 path="reports"
                 element={
@@ -124,7 +100,7 @@ export function App() {
                   />
                 }
               />
-              <Route path="settings" element={<SettingsPhase1Page />} />
+              <Route path="settings" element={<SettingsPage />} />
             </Route>
           </Route>
 

@@ -1,0 +1,342 @@
+import { Router } from 'express';
+import { and, asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { getDb } from '../db/index.js';
+import { customers, invoices, payments } from '../db/schema.js';
+import { requireOwner } from '../middleware/auth.js';
+import { AppError, asyncHandler } from '../middleware/errorHandler.js';
+import { recordAuditLog } from '../utils/audit.js';
+import { toCsvString } from '../utils/csv.js';
+
+export const customersRouter = Router();
+
+customersRouter.use(requireOwner);
+
+const gstinRegex = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+
+const customerSchema = z.object({
+  customerName: z.string().trim().min(2, 'Customer / Buyer name is required').max(200),
+  hospitalName: z.string().trim().max(200).nullable().optional(),
+  doctorName: z.string().trim().max(150).nullable().optional(),
+  contactPerson: z.string().trim().max(150).nullable().optional(),
+  mobileNumber: z.string().trim().max(30).nullable().optional(),
+  email: z.string().trim().email('Invalid email').max(255).or(z.literal('')).nullable().optional(),
+  billingAddress: z.string().trim().max(1000).nullable().optional(),
+  shippingAddress: z.string().trim().max(1000).nullable().optional(),
+  gstin: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .refine((v) => v === '' || gstinRegex.test(v), 'Invalid 15-character GSTIN')
+    .nullable()
+    .optional(),
+  state: z.string().trim().min(2).max(100).default('Andhra Pradesh'),
+  stateCode: z.string().trim().min(1).max(5).default('37'),
+  openingBalance: z.coerce.number().min(0).default(0),
+  notes: z.string().trim().max(1000).nullable().optional(),
+});
+
+customersRouter.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const onlyOutstanding = req.query.onlyOutstanding === 'true';
+
+    const conditions = [eq(customers.isActive, true)];
+    if (onlyOutstanding) {
+      conditions.push(sql`${customers.outstandingBalance} > 0`);
+    }
+    if (search) {
+      const pattern = `%${search}%`;
+      conditions.push(
+        or(
+          ilike(customers.customerName, pattern),
+          ilike(customers.hospitalName, pattern),
+          ilike(customers.doctorName, pattern),
+          ilike(customers.mobileNumber, pattern),
+          ilike(customers.gstin, pattern)
+        )!
+      );
+    }
+
+    const rows = await db
+      .select({
+        id: customers.id,
+        customerName: customers.customerName,
+        hospitalName: customers.hospitalName,
+        doctorName: customers.doctorName,
+        contactPerson: customers.contactPerson,
+        mobileNumber: customers.mobileNumber,
+        email: customers.email,
+        billingAddress: customers.billingAddress,
+        shippingAddress: customers.shippingAddress,
+        gstin: customers.gstin,
+        state: customers.state,
+        stateCode: customers.stateCode,
+        openingBalance: customers.openingBalance,
+        outstandingBalance: customers.outstandingBalance,
+        notes: customers.notes,
+        isActive: customers.isActive,
+        createdAt: customers.createdAt,
+        invoiceCount: sql<number>`coalesce((select count(*)::int from invoices i where i.customer_id = ${customers.id} and i.status = 'FINALIZED'), 0)`,
+        totalPurchases: sql<string>`coalesce((select sum(i.grand_total) from invoices i where i.customer_id = ${customers.id} and i.status = 'FINALIZED'), 0)::text`,
+        totalPaid: sql<string>`coalesce((select sum(p.amount) from payments p where p.customer_id = ${customers.id} and p.status = 'COMPLETED'), 0)::text`,
+      })
+      .from(customers)
+      .where(and(...conditions))
+      .orderBy(asc(customers.customerName));
+
+    const totalOutstanding = rows.reduce((sum, c) => sum + Number(c.outstandingBalance || 0), 0);
+
+    res.json({
+      customers: rows,
+      summary: {
+        totalCustomers: rows.length,
+        customersWithDue: rows.filter((c) => Number(c.outstandingBalance) > 0).length,
+        totalOutstanding: totalOutstanding.toFixed(2),
+      },
+    });
+  })
+);
+
+customersRouter.get(
+  '/export',
+  asyncHandler(async (_req, res) => {
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(customers)
+      .where(eq(customers.isActive, true))
+      .orderBy(asc(customers.customerName));
+
+    const headers = [
+      'Customer Name',
+      'Hospital / Clinic',
+      'Doctor Name',
+      'Contact Person',
+      'Mobile',
+      'Email',
+      'GSTIN',
+      'State',
+      'State Code',
+      'Billing Address',
+      'Shipping Address',
+      'Opening Balance',
+      'Outstanding Balance',
+    ];
+
+    const csv = toCsvString(
+      headers,
+      rows.map((c) => [
+        c.customerName,
+        c.hospitalName || '',
+        c.doctorName || '',
+        c.contactPerson || '',
+        c.mobileNumber || '',
+        c.email || '',
+        c.gstin || '',
+        c.state,
+        c.stateCode,
+        c.billingAddress || '',
+        c.shippingAddress || '',
+        c.openingBalance,
+        c.outstandingBalance,
+      ])
+    );
+
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="siri-enterprises-customers-${dateStamp}.csv"`
+    );
+    res.send(csv);
+  })
+);
+
+customersRouter.get(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const [customer] = await db
+      .select()
+      .from(customers)
+      .where(eq(customers.id, req.params.id))
+      .limit(1);
+
+    if (!customer) {
+      throw new AppError(404, 'Customer not found.', 'NOT_FOUND');
+    }
+
+    const [customerInvoices, customerPayments] = await Promise.all([
+      db
+        .select()
+        .from(invoices)
+        .where(eq(invoices.customerId, customer.id))
+        .orderBy(desc(invoices.invoiceDate), desc(invoices.createdAt)),
+      db
+        .select()
+        .from(payments)
+        .where(eq(payments.customerId, customer.id))
+        .orderBy(desc(payments.paymentDate), desc(payments.createdAt)),
+    ]);
+
+    const finalizedInvoices = customerInvoices.filter((i) => i.status === 'FINALIZED');
+    const totalBilled = finalizedInvoices.reduce((s, i) => s + Number(i.grandTotal), 0);
+    const totalPaid = customerPayments
+      .filter((p) => p.status === 'COMPLETED')
+      .reduce((s, p) => s + Number(p.amount), 0);
+
+    res.json({
+      customer,
+      invoices: customerInvoices,
+      payments: customerPayments,
+      stats: {
+        invoiceCount: finalizedInvoices.length,
+        totalBilled: totalBilled.toFixed(2),
+        totalPaid: totalPaid.toFixed(2),
+        outstandingBalance: customer.outstandingBalance,
+      },
+    });
+  })
+);
+
+customersRouter.post(
+  '/',
+  asyncHandler(async (req, res) => {
+    const data = customerSchema.parse(req.body);
+    const db = getDb();
+
+    const opening = data.openingBalance.toFixed(2);
+    const [created] = await db
+      .insert(customers)
+      .values({
+        customerName: data.customerName,
+        hospitalName: data.hospitalName || null,
+        doctorName: data.doctorName || null,
+        contactPerson: data.contactPerson || null,
+        mobileNumber: data.mobileNumber || null,
+        email: data.email || null,
+        billingAddress: data.billingAddress || null,
+        shippingAddress: data.shippingAddress || data.billingAddress || null,
+        gstin: data.gstin || null,
+        state: data.state,
+        stateCode: data.stateCode,
+        openingBalance: opening,
+        outstandingBalance: opening,
+        notes: data.notes || null,
+      })
+      .returning();
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'CUSTOMER_CREATED',
+      entityType: 'CUSTOMER',
+      entityId: created.id,
+      details: { customerName: created.customerName, hospitalName: created.hospitalName },
+      req,
+    });
+
+    res.status(201).json({ customer: created });
+  })
+);
+
+customersRouter.put(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const data = customerSchema.parse(req.body);
+    const db = getDb();
+
+    const [existing] = await db
+      .select()
+      .from(customers)
+      .where(eq(customers.id, req.params.id))
+      .limit(1);
+
+    if (!existing) {
+      throw new AppError(404, 'Customer not found.', 'NOT_FOUND');
+    }
+
+    // Adjust outstanding balance by any delta in opening balance cleanly
+    const openingDelta = data.openingBalance - Number(existing.openingBalance);
+    const newOutstanding = Math.max(0, Number(existing.outstandingBalance) + openingDelta);
+
+    const [updated] = await db
+      .update(customers)
+      .set({
+        customerName: data.customerName,
+        hospitalName: data.hospitalName || null,
+        doctorName: data.doctorName || null,
+        contactPerson: data.contactPerson || null,
+        mobileNumber: data.mobileNumber || null,
+        email: data.email || null,
+        billingAddress: data.billingAddress || null,
+        shippingAddress: data.shippingAddress || null,
+        gstin: data.gstin || null,
+        state: data.state,
+        stateCode: data.stateCode,
+        openingBalance: data.openingBalance.toFixed(2),
+        outstandingBalance: newOutstanding.toFixed(2),
+        notes: data.notes || null,
+        updatedAt: new Date(),
+      })
+      .where(eq(customers.id, req.params.id))
+      .returning();
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'CUSTOMER_UPDATED',
+      entityType: 'CUSTOMER',
+      entityId: updated.id,
+      details: { customerName: updated.customerName },
+      req,
+    });
+
+    res.json({ customer: updated });
+  })
+);
+
+customersRouter.delete(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const customerId = req.params.id;
+
+    const [existing] = await db
+      .select()
+      .from(customers)
+      .where(eq(customers.id, customerId))
+      .limit(1);
+
+    if (!existing) {
+      throw new AppError(404, 'Customer not found.', 'NOT_FOUND');
+    }
+
+    const [hasInvoices, hasPayments] = await Promise.all([
+      db.select({ id: invoices.id }).from(invoices).where(eq(invoices.customerId, customerId)).limit(1),
+      db.select({ id: payments.id }).from(payments).where(eq(payments.customerId, customerId)).limit(1),
+    ]);
+
+    if (hasInvoices.length > 0 || hasPayments.length > 0) {
+      throw new AppError(
+        409,
+        'This customer has invoices or payment records and cannot be deleted to preserve financial history.',
+        'CUSTOMER_HAS_HISTORY'
+      );
+    }
+
+    await db.delete(customers).where(eq(customers.id, customerId));
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'CUSTOMER_DELETED',
+      entityType: 'CUSTOMER',
+      entityId: customerId,
+      details: { customerName: existing.customerName },
+      req,
+    });
+
+    res.json({ message: 'Customer deleted permanently.' });
+  })
+);

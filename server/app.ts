@@ -5,6 +5,10 @@ import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
 import { healthRouter } from './routes/health.js';
 import { authRouter } from './routes/auth.js';
+import { settingsRouter } from './routes/settings.js';
+import { productsRouter } from './routes/products.js';
+import { customersRouter } from './routes/customers.js';
+import { suppliersRouter } from './routes/suppliers.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
 export function createApp() {
@@ -33,6 +37,12 @@ export function createApp() {
   // Public system & auth endpoints
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);
+
+  // Protected business module endpoints (Single Owner only)
+  app.use('/api/settings', settingsRouter);
+  app.use('/api/products', productsRouter);
+  app.use('/api/customers', customersRouter);
+  app.use('/api/suppliers', suppliersRouter);
 
   // Unknown API route handler
   app.use('/api', (_req, res) => {
