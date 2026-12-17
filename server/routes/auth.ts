@@ -332,6 +332,61 @@ authRouter.get('/me', requireOwner, (req, res) => {
   res.json({ user: serializeOwner(req.owner!) });
 });
 
+const updateProfileSchema = z.object({
+  fullName: z.string().trim().min(2, 'Full name is required').max(150),
+  email: z.string().trim().email('Valid email address is required').max(255),
+});
+
+/**
+ * PUT /api/auth/profile
+ * Protected route allowing the authenticated Owner to update their name & login/reset email.
+ */
+authRouter.put(
+  '/profile',
+  requireOwner,
+  asyncHandler(async (req, res) => {
+    const data = updateProfileSchema.parse(req.body);
+    const normalizedEmail = data.email.toLowerCase();
+    const db = getDb();
+    const now = new Date();
+
+    const [updated] = await db
+      .update(users)
+      .set({
+        fullName: data.fullName,
+        email: normalizedEmail,
+        updatedAt: now,
+      })
+      .where(eq(users.id, req.owner!.id))
+      .returning();
+
+    if (!updated) {
+      throw new AppError(404, 'Owner account not found.', 'NOT_FOUND');
+    }
+
+    const token = signSessionToken({
+      sub: updated.id,
+      email: updated.email,
+      role: 'OWNER',
+    });
+    setSessionCookie(res, token);
+
+    await recordAuditLog({
+      userId: updated.id,
+      action: 'AUTH_PROFILE_UPDATED',
+      entityType: 'USER',
+      entityId: updated.id,
+      details: { previousEmail: req.owner!.email, newEmail: updated.email },
+      req,
+    });
+
+    res.json({
+      message: 'Owner login & password-reset email updated successfully.',
+      user: serializeOwner(updated),
+    });
+  })
+);
+
 /**
  * POST /api/auth/change-password
  * Protected route allowing the Owner to change their password and refresh their session.

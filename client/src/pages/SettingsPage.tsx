@@ -99,6 +99,39 @@ export function SettingsPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [changingPassword, setChangingPassword] = useState(false);
 
+  // Owner profile state
+  const [ownerFullName, setOwnerFullName] = useState(user?.fullName || '');
+  const [ownerEmail, setOwnerEmail] = useState(user?.email || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  useEffect(() => {
+    if (user) {
+      setOwnerFullName(user.fullName);
+      setOwnerEmail(user.email);
+    }
+  }, [user]);
+
+  async function handleSaveOwnerProfile(e: FormEvent) {
+    e.preventDefault();
+    setFeedback(null);
+    setSavingProfile(true);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/auth/profile', {
+        method: 'PUT',
+        body: JSON.stringify({ fullName: ownerFullName, email: ownerEmail }),
+      });
+      await refreshStatus();
+      setFeedback({ type: 'success', text: res.message });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to update owner profile.',
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
   // Restore state
   const [restoring, setRestoring] = useState(false);
 
@@ -917,30 +950,59 @@ export function SettingsPage() {
       {activeTab === 'security' && (
         <div className="space-y-6">
           <div className="grid gap-6 md:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+            <form
+              onSubmit={handleSaveOwnerProfile}
+              className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-3"
+            >
               <div className="flex items-center gap-2 text-navy-900">
                 <ShieldCheck className="h-5 w-5" />
                 <h2 className="text-base font-semibold">Single Owner Account</h2>
               </div>
-              <dl className="mt-4 space-y-3 text-sm">
-                <div>
-                  <dt className="text-xs font-semibold uppercase text-slate-500">Owner Name</dt>
-                  <dd className="mt-0.5 font-medium text-slate-900">{user?.fullName}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs font-semibold uppercase text-slate-500">Email</dt>
-                  <dd className="mt-0.5 font-medium text-slate-900">{user?.email}</dd>
-                </div>
-                <div>
-                  <dt className="text-xs font-semibold uppercase text-slate-500">Last Sign-In</dt>
-                  <dd className="mt-0.5 text-slate-700">
-                    {user?.lastLoginAt
-                      ? new Date(user.lastLoginAt).toLocaleString('en-IN')
-                      : 'Active session'}
-                  </dd>
-                </div>
-              </dl>
-            </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600">
+                  Owner Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={ownerFullName}
+                  onChange={(e) => setOwnerFullName(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600">
+                  Owner Login &amp; Password Reset Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={ownerEmail}
+                  onChange={(e) => setOwnerEmail(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Forgot-password links are sent to this email address.
+                </p>
+              </div>
+              <div className="text-xs text-slate-500">
+                Last Sign-In:{' '}
+                <strong className="text-slate-700">
+                  {user?.lastLoginAt
+                    ? new Date(user.lastLoginAt).toLocaleString('en-IN')
+                    : 'Active session'}
+                </strong>
+              </div>
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
+              >
+                {savingProfile && <Loader2 className="h-4 w-4 animate-spin" />}
+                Save Owner Email &amp; Name
+              </button>
+            </form>
 
             <form
               onSubmit={handleChangePassword}
