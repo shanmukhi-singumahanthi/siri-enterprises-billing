@@ -18,7 +18,9 @@
     "db:studio": "drizzle-kit studio",
     "test:phase1": "tsx server/tests/phase1.verify.ts",
     "test:phase2": "tsx server/tests/phase2.verify.ts",
-    "test:phase3": "tsx server/tests/phase3.verify.ts"
+    "test:phase3": "tsx server/tests/phase3.verify.ts",
+    "test:phase4_5": "tsx server/tests/phase4_5.verify.ts",
+    "test:all": "npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:phase4_5"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

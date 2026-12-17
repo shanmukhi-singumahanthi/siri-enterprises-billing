@@ -6,6 +6,7 @@ import { LoginPage } from '@/pages/LoginPage';
 import { SetupOwnerPage } from '@/pages/SetupOwnerPage';
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage';
 import { ResetPasswordPage } from '@/pages/ResetPasswordPage';
+import { DashboardPage } from '@/pages/DashboardPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { ProductsPage } from '@/pages/ProductsPage';
 import { CustomersPage } from '@/pages/CustomersPage';
@@ -15,7 +16,8 @@ import { InvoicesPage } from '@/pages/InvoicesPage';
 import { InvoiceDetailPage } from '@/pages/InvoiceDetailPage';
 import { InventoryPage } from '@/pages/InventoryPage';
 import { PurchasesPage } from '@/pages/PurchasesPage';
-import { ModuleShellPage } from '@/pages/ModuleShellPage';
+import { PaymentsPage } from '@/pages/PaymentsPage';
+import { ReportsPage } from '@/pages/ReportsPage';
 
 export function App() {
   return (
@@ -31,17 +33,7 @@ export function App() {
           {/* Protected Single-Owner Business Routes */}
           <Route element={<ProtectedRoute />}>
             <Route element={<Layout />}>
-              <Route
-                index
-                element={
-                  <ModuleShellPage
-                    title="Business Dashboard"
-                    phase="Phase 1 Ready • Analytics in Phase 5"
-                    description="Real-time sales, GST collections, inventory value, and outstanding hospital balances backed by Neon PostgreSQL."
-                    showHealth
-                  />
-                }
-              />
+              <Route index element={<DashboardPage />} />
               <Route path="billing/new" element={<NewBillPage />} />
               <Route path="billing/edit/:id" element={<NewBillPage />} />
               <Route path="invoices" element={<InvoicesPage />} />
@@ -49,28 +41,10 @@ export function App() {
               <Route path="products" element={<ProductsPage />} />
               <Route path="inventory" element={<InventoryPage />} />
               <Route path="customers" element={<CustomersPage />} />
-              <Route
-                path="payments"
-                element={
-                  <ModuleShellPage
-                    title="Payments & Collections"
-                    phase="Scheduled for Phase 4"
-                    description="Record Cash, UPI, Bank Transfer, and Cheque payments, allocate payments across multiple invoices, track overdue bills, and issue receipts."
-                  />
-                }
-              />
+              <Route path="payments" element={<PaymentsPage />} />
               <Route path="purchases" element={<PurchasesPage />} />
               <Route path="suppliers" element={<SuppliersPage />} />
-              <Route
-                path="reports"
-                element={
-                  <ModuleShellPage
-                    title="Reports & Business Analytics"
-                    phase="Scheduled for Phase 4"
-                    description="Generate Daily/Monthly/Annual Sales, GST Summaries, Inventory Valuation, Outstanding Reports, and Gross Margin vs Net Profit exports."
-                  />
-                }
-              />
+              <Route path="reports" element={<ReportsPage />} />
               <Route path="settings" element={<SettingsPage />} />
             </Route>
           </Route>
@@ -81,4 +55,5 @@ export function App() {
     </BrowserRouter>
   );
 }
+
 export default App;

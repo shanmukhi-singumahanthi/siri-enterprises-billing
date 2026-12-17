@@ -55,3 +55,23 @@ export async function apiRequest<T>(
 
   return payload as T;
 }
+
+export const api = {
+  get: <T>(url: string) => apiRequest<T>(url, { method: 'GET' }),
+  post: <T>(url: string, body?: unknown) =>
+    apiRequest<T>(url, {
+      method: 'POST',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+  put: <T>(url: string, body?: unknown) =>
+    apiRequest<T>(url, {
+      method: 'PUT',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+  patch: <T>(url: string, body?: unknown) =>
+    apiRequest<T>(url, {
+      method: 'PATCH',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+  delete: <T>(url: string) => apiRequest<T>(url, { method: 'DELETE' }),
+};

@@ -3,12 +3,12 @@ import { z } from 'zod';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().int().positive().default(4000),
+  PORT: z.coerce.number().int().positive().default(4005),
   DATABASE_URL: z.string().optional(),
   DIRECT_DATABASE_URL: z.string().optional(),
   JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters').optional(),
   JWT_EXPIRES_IN: z.string().default('7d'),
-  APP_URL: z.string().default('http://localhost:5173'),
+  APP_URL: z.string().default('http://localhost:5175'),
   OWNER_NAME: z.string().default('MONAPATI Venkata Narsimha Rao'),
   OWNER_EMAIL: z.string().email().default('Sirienterprises4997@gmail.com'),
   OWNER_INITIAL_PASSWORD: z.string().optional(),
