@@ -16,20 +16,50 @@ export class ApiError extends Error {
   }
 }
 
+interface CacheEntry {
+  data: unknown;
+  expiresAt: number;
+}
+
+const getCache = new Map<string, CacheEntry>();
+
+export function invalidateApiCache(prefix?: string) {
+  if (!prefix) {
+    getCache.clear();
+    return;
+  }
+  for (const key of getCache.keys()) {
+    if (key.startsWith(prefix)) {
+      getCache.delete(key);
+    }
+  }
+}
+
 export async function apiRequest<T>(
   url: string,
   options: RequestInit = {}
 ): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
   const headers = new Headers(options.headers);
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...options,
+      method,
+      headers,
+      credentials: 'include',
+    });
+  } catch {
+    throw new ApiError(
+      0,
+      'Unable to reach the SIRI ENTERPRISES server. Check your internet or local server connection and try again.',
+      'NETWORK_ERROR'
+    );
+  }
 
   let payload: unknown = null;
   const contentType = response.headers.get('content-type') || '';
@@ -53,11 +83,26 @@ export async function apiRequest<T>(
     );
   }
 
+  // Automatically invalidate cached GET data whenever any mutation succeeds
+  if (method !== 'GET') {
+    getCache.clear();
+  }
+
   return payload as T;
 }
 
 export const api = {
   get: <T>(url: string) => apiRequest<T>(url, { method: 'GET' }),
+  getCached: async <T>(url: string, ttlMs = 15_000): Promise<T> => {
+    const hit = getCache.get(url);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.data as T;
+    }
+    const data = await apiRequest<T>(url, { method: 'GET' });
+    getCache.set(url, { data, expiresAt: Date.now() + ttlMs });
+    return data;
+  },
+  invalidateCache: invalidateApiCache,
   post: <T>(url: string, body?: unknown) =>
     apiRequest<T>(url, {
       method: 'POST',

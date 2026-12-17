@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   FilePlus2,
@@ -34,11 +34,24 @@ const NAV_ITEMS = [
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
+const MOBILE_QUICK_NAV = [
+  { to: '/', label: 'Home', icon: LayoutDashboard, end: true },
+  { to: '/billing/new', label: 'Bill', icon: FilePlus2 },
+  { to: '/invoices', label: 'Invoices', icon: FileText },
+  { to: '/products', label: 'Products', icon: Package },
+];
+
 export function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+
+  // Close mobile drawer automatically on route change
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [location.pathname]);
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -57,7 +70,7 @@ export function Layout() {
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 lg:hidden"
+          className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 lg:hidden"
           aria-label="Close navigation menu"
         >
           <X className="h-5 w-5" />
@@ -72,7 +85,7 @@ export function Layout() {
             end={end}
             onClick={() => setMobileMenuOpen(false)}
             className={({ isActive }) =>
-              `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+              `flex min-h-[42px] items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                 isActive
                   ? 'bg-white text-navy-900 shadow-sm'
                   : 'text-slate-200 hover:bg-white/10 hover:text-white'
@@ -80,7 +93,7 @@ export function Layout() {
             }
           >
             <Icon className="h-4 w-4 shrink-0" />
-            <span>{label}</span>
+            <span className="truncate">{label}</span>
           </NavLink>
         ))}
       </nav>
@@ -101,7 +114,7 @@ export function Layout() {
           type="button"
           onClick={handleLogout}
           disabled={loggingOut}
-          className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-white/15 disabled:opacity-60"
+          className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-white/15 disabled:opacity-60"
         >
           <LogOut className="h-3.5 w-3.5" />
           {loggingOut ? 'Signing out...' : 'Sign Out'}
@@ -111,20 +124,20 @@ export function Layout() {
   );
 
   return (
-    <div className="flex min-h-screen bg-slate-50">
+    <div className="flex min-h-screen w-full max-w-full overflow-x-hidden bg-slate-50">
       {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 lg:fixed lg:inset-y-0 lg:flex lg:flex-col">
+      <aside className="no-print hidden w-64 shrink-0 lg:fixed lg:inset-y-0 lg:flex lg:flex-col">
         {sidebarContent}
       </aside>
 
-      {/* Mobile Drawer */}
+      {/* Mobile & Tablet Slide-over Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div className="no-print fixed inset-0 z-50 flex lg:hidden">
           <div
-            className="fixed inset-0 bg-slate-900/60"
+            className="fixed inset-0 bg-slate-900/60 backdrop-blur-[1px]"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <div className="relative z-10 flex w-72 max-w-[85vw] flex-col">
+          <div className="relative z-10 flex w-72 max-w-[85vw] flex-col shadow-2xl">
             {sidebarContent}
           </div>
         </div>
@@ -132,41 +145,74 @@ export function Layout() {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col lg:pl-64">
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-slate-200 bg-white px-4 sm:px-6">
-          <div className="flex items-center gap-3">
+        <header className="no-print sticky top-0 z-30 flex h-14 sm:h-16 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 lg:hidden"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 lg:hidden"
               aria-label="Open menu"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div>
-              <p className="text-sm font-semibold text-navy-900">
-                SIRI ENTERPRISES — Billing &amp; Inventory
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold text-navy-900">
+                SIRI ENTERPRISES
+                <span className="hidden sm:inline font-semibold text-slate-600">
+                  {' '}— Billing &amp; Inventory
+                </span>
               </p>
-              <p className="hidden text-xs text-slate-500 sm:block">
+              <p className="hidden text-xs text-slate-500 md:block truncate">
                 GSTIN: 37BETPM3591J1ZP &middot; Vijayawada, Andhra Pradesh (State Code: 37)
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 items-center gap-2">
             <NavLink
               to="/billing/new"
-              className="hidden items-center gap-1.5 rounded-lg bg-navy-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-navy-800 sm:inline-flex"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-navy-900 px-3 py-2 text-xs font-semibold text-white hover:bg-navy-800 shadow-xs"
             >
               <FilePlus2 className="h-3.5 w-3.5" />
-              New GST Bill
+              <span className="hidden xs:inline sm:inline">New Bill</span>
             </NavLink>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">
+        <main className="flex-1 min-w-0 p-3 sm:p-6 lg:p-8 pb-20 lg:pb-8">
           <Outlet />
         </main>
       </div>
+
+      {/* Mobile / Tablet Bottom Quick-Access Bar */}
+      <nav
+        aria-label="Quick navigation"
+        className="no-print fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-xs lg:hidden safe-bottom"
+      >
+        {MOBILE_QUICK_NAV.map(({ to, label, icon: Icon, end }) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={end}
+            className={({ isActive }) =>
+              `flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-semibold transition-colors ${
+                isActive ? 'text-navy-900' : 'text-slate-500 hover:text-slate-800'
+              }`
+            }
+          >
+            <Icon className="h-5 w-5" />
+            <span>{label}</span>
+          </NavLink>
+        ))}
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          className="flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-semibold text-slate-500 hover:text-slate-800"
+        >
+          <Menu className="h-5 w-5" />
+          <span>More</span>
+        </button>
+      </nav>
     </div>
   );
 }
