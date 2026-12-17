@@ -25,6 +25,7 @@ import {
   PackageX,
   RefreshCw,
   ShoppingCart,
+  SlidersHorizontal,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
@@ -114,16 +115,62 @@ interface DashboardPayload {
   };
 }
 
+const WIDGET_STORAGE_KEY = 'siri_dashboard_widgets_v1';
+
+interface WidgetPrefs {
+  financialKpis: boolean;
+  operationalKpis: boolean;
+  salesTrends: boolean;
+  breakdowns: boolean;
+  stockAlerts: boolean;
+  recentActivity: boolean;
+}
+
+const DEFAULT_WIDGETS: WidgetPrefs = {
+  financialKpis: true,
+  operationalKpis: true,
+  salesTrends: true,
+  breakdowns: true,
+  stockAlerts: true,
+  recentActivity: true,
+};
+
+function loadWidgetPrefs(): WidgetPrefs {
+  try {
+    const raw = localStorage.getItem(WIDGET_STORAGE_KEY);
+    if (!raw) return DEFAULT_WIDGETS;
+    return { ...DEFAULT_WIDGETS, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_WIDGETS;
+  }
+}
+
 export function DashboardPage() {
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [widgets, setWidgets] = useState<WidgetPrefs>(loadWidgetPrefs);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
 
-  const loadDashboard = async () => {
+  const toggleWidget = (key: keyof WidgetPrefs) => {
+    setWidgets((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem(WIDGET_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const loadDashboard = async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.get<DashboardPayload>('/api/dashboard');
+      const res = forceRefresh
+        ? await api.get<DashboardPayload>('/api/dashboard')
+        : await api.getCached<DashboardPayload>('/api/dashboard', 15_000);
       setData(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load dashboard metrics.');
@@ -133,7 +180,7 @@ export function DashboardPage() {
   };
 
   useEffect(() => {
-    void loadDashboard();
+    void loadDashboard(false);
   }, []);
 
   if (loading && !data) {
@@ -180,8 +227,20 @@ export function DashboardPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => void loadDashboard()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            type="button"
+            onClick={() => setCustomizeOpen((o) => !o)}
+            className={`inline-flex min-h-[38px] items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition ${
+              customizeOpen
+                ? 'border-[#0F2744] bg-[#0F2744] text-white'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Customize
+          </button>
+          <button
+            onClick={() => void loadDashboard(true)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -210,7 +269,58 @@ export function DashboardPage() {
         </div>
       </div>
 
+      {/* Customizable Widgets Panel */}
+      {customizeOpen && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F2744]">
+              Customize Dashboard Widgets
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                setWidgets(DEFAULT_WIDGETS);
+                try {
+                  localStorage.setItem(WIDGET_STORAGE_KEY, JSON.stringify(DEFAULT_WIDGETS));
+                } catch {
+                  // ignore
+                }
+              }}
+              className="text-xs font-semibold text-blue-700 hover:underline"
+            >
+              Reset All
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ['financialKpis', 'Financial KPIs'],
+                ['operationalKpis', 'Operational KPIs'],
+                ['salesTrends', 'Daily & Monthly Sales'],
+                ['breakdowns', 'Product / Customer / Dues Charts'],
+                ['stockAlerts', 'Low & Out-of-Stock Alerts'],
+                ['recentActivity', 'Recent Invoices & Payments'],
+              ] as Array<[keyof WidgetPrefs, string]>
+            ).map(([key, label]) => (
+              <label
+                key={key}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={widgets[key]}
+                  onChange={() => toggleWidget(key)}
+                  className="rounded border-slate-300"
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Row 1: 5 Primary Financial KPIs */}
+      {widgets.financialKpis && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <KpiCard
           title="Total Sales Today"
@@ -247,8 +357,10 @@ export function DashboardPage() {
           icon={<Boxes className="w-4 h-4 text-indigo-600" />}
         />
       </div>
+      )}
 
       {/* Row 2: 5 Operational KPIs */}
+      {widgets.operationalKpis && (
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
         <KpiCard
           title="Total Invoices"
@@ -288,8 +400,10 @@ export function DashboardPage() {
           to="/inventory"
         />
       </div>
+      )}
 
       {/* Charts Row 1: Daily Sales & Monthly Sales */}
+      {widgets.salesTrends && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
           <div className="flex items-center justify-between mb-4">
@@ -350,8 +464,10 @@ export function DashboardPage() {
           </div>
         </div>
       </div>
+      )}
 
       {/* Charts Row 2: Top Selling Products, Customer-wise Sales, Outstanding Payments */}
+      {widgets.breakdowns && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <ChartCard title="Top Selling Products" subtitle="By total billed revenue">
           {c.topSellingProducts.length === 0 ? (
@@ -401,9 +517,10 @@ export function DashboardPage() {
           )}
         </ChartCard>
       </div>
+      )}
 
       {/* Stock Alert Strip (when applicable) */}
-      {(data!.alerts.outOfStock.length > 0 || data!.alerts.lowStock.length > 0) && (
+      {widgets.stockAlerts && (data!.alerts.outOfStock.length > 0 || data!.alerts.lowStock.length > 0) && (
         <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4">
           <div className="flex items-center justify-between mb-2">
             <h3 className="text-sm font-bold text-amber-900 flex items-center gap-2">
@@ -445,6 +562,7 @@ export function DashboardPage() {
       )}
 
       {/* Recent Invoices & Recent Customer Payments */}
+      {widgets.recentActivity && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
@@ -579,6 +697,7 @@ export function DashboardPage() {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }
