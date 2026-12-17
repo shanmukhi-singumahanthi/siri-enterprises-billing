@@ -15,9 +15,11 @@ import {
   Loader2,
   ChevronLeft,
   ChevronRight,
+  Power,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '@/lib/api';
 import { formatDateIN, formatINR } from '@/lib/format';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 
 interface ProductBatch {
   id: string;
@@ -50,6 +52,7 @@ interface ProductRow {
   minimumStockLevel: number;
   defaultSupplierId: string | null;
   supplierName: string | null;
+  isActive: boolean;
   batches: ProductBatch[];
 }
 
@@ -103,8 +106,13 @@ export function ProductsPage() {
   const [categoryId, setCategoryId] = useState('');
   const [material, setMaterial] = useState('');
   const [stockStatus, setStockStatus] = useState('');
+  const [sortOption, setSortOption] = useState('name:asc');
+  const [includeInactive, setIncludeInactive] = useState(false);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [confirmDelete, setConfirmDelete] = useState<ProductRow | null>(null);
+  const [confirmArchive, setConfirmArchive] = useState<{ product: ProductRow; reason: string } | null>(null);
+  const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
 
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
@@ -165,6 +173,10 @@ export function ProductsPage() {
       if (categoryId) params.set('categoryId', categoryId);
       if (material) params.set('material', material);
       if (stockStatus) params.set('stockStatus', stockStatus);
+      if (includeInactive) params.set('includeInactive', 'true');
+      const [sortBy, sortDir] = sortOption.split(':');
+      if (sortBy) params.set('sortBy', sortBy);
+      if (sortDir) params.set('sortDir', sortDir);
 
       const res = await apiRequest<{
         products: ProductRow[];
@@ -195,7 +207,7 @@ export function ProductsPage() {
       void fetchProducts(1);
     }, 250);
     return () => clearTimeout(t);
-  }, [search, categoryId, material, stockStatus]);
+  }, [search, categoryId, material, stockStatus, sortOption, includeInactive]);
 
   function openAdd() {
     setEditingId(null);
@@ -232,6 +244,7 @@ export function ProductsPage() {
 
   function openBatches(p: ProductRow) {
     setBatchProduct(p);
+    setEditingBatchId(null);
     setBatchForm({
       batchNumber: '',
       quantity: '10',
@@ -241,6 +254,36 @@ export function ProductsPage() {
       notes: '',
     });
     setModalError(null);
+  }
+
+  function startEditBatch(b: ProductBatch) {
+    setEditingBatchId(b.id);
+    setBatchForm({
+      batchNumber: b.batchNumber,
+      quantity: String(b.currentQuantity),
+      purchasePrice: b.purchasePrice,
+      sellingPrice: b.sellingPrice,
+      expiryDate: b.expiryDate ? b.expiryDate.slice(0, 10) : '',
+      notes: '',
+    });
+    setModalError(null);
+  }
+
+  async function handleToggleActive(p: ProductRow) {
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ message: string }>(`/api/products/${p.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: !p.isActive }),
+      });
+      setFeedback({ type: 'success', text: res.message });
+      await fetchProducts(page);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to update product status.',
+      });
+    }
   }
 
   async function handleSaveProduct(e: FormEvent) {
@@ -295,28 +338,19 @@ export function ProductsPage() {
     }
   }
 
-  async function handleDeleteProduct(p: ProductRow) {
-    if (!confirm(`Delete "${p.name}" (${p.partNumber})?`)) return;
+  async function executeDeleteProduct(p: ProductRow) {
     setFeedback(null);
     try {
       const res = await apiRequest<{ message: string }>(`/api/products/${p.id}`, {
         method: 'DELETE',
       });
+      setConfirmDelete(null);
       setFeedback({ type: 'success', text: res.message });
       await fetchProducts(page);
     } catch (err) {
+      setConfirmDelete(null);
       if (err instanceof ApiError && err.code === 'PRODUCT_HAS_HISTORY') {
-        if (
-          confirm(
-            `${err.message}\n\nClick OK to archive this product instead (keeps all historical invoices intact).`
-          )
-        ) {
-          const res = await apiRequest<{ message: string }>(`/api/products/${p.id}?archive=true`, {
-            method: 'DELETE',
-          });
-          setFeedback({ type: 'success', text: res.message });
-          await fetchProducts(page);
-        }
+        setConfirmArchive({ product: p, reason: err.message });
       } else {
         setFeedback({
           type: 'error',
@@ -326,27 +360,62 @@ export function ProductsPage() {
     }
   }
 
+  async function executeArchiveProduct(p: ProductRow) {
+    try {
+      const res = await apiRequest<{ message: string }>(`/api/products/${p.id}?archive=true`, {
+        method: 'DELETE',
+      });
+      setConfirmArchive(null);
+      setFeedback({ type: 'success', text: res.message });
+      await fetchProducts(page);
+    } catch (err) {
+      setConfirmArchive(null);
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to archive product.',
+      });
+    }
+  }
+
   async function handleAddBatch(e: FormEvent) {
     e.preventDefault();
     if (!batchProduct) return;
     setSavingBatch(true);
     setModalError(null);
     try {
-      await apiRequest(`/api/products/${batchProduct.id}/batches`, {
-        method: 'POST',
-        body: JSON.stringify({
-          batchNumber: batchForm.batchNumber,
-          quantity: Number(batchForm.quantity || 0),
-          purchasePrice: Number(batchForm.purchasePrice || 0),
-          sellingPrice: Number(batchForm.sellingPrice || 0),
-          expiryDate: batchForm.expiryDate || null,
-          notes: batchForm.notes || null,
-        }),
-      });
-      setFeedback({
-        type: 'success',
-        text: `Batch ${batchForm.batchNumber} added to ${batchProduct.name}.`,
-      });
+      if (editingBatchId) {
+        await apiRequest(`/api/products/${batchProduct.id}/batches/${editingBatchId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            batchNumber: batchForm.batchNumber,
+            purchasePrice: Number(batchForm.purchasePrice || 0),
+            sellingPrice: Number(batchForm.sellingPrice || 0),
+            expiryDate: batchForm.expiryDate || null,
+            notes: batchForm.notes || null,
+          }),
+        });
+        setFeedback({
+          type: 'success',
+          text: `Batch ${batchForm.batchNumber} updated for ${batchProduct.name}.`,
+        });
+      } else {
+        await apiRequest(`/api/products/${batchProduct.id}/batches`, {
+          method: 'POST',
+          body: JSON.stringify({
+            batchNumber: batchForm.batchNumber,
+            quantity: Number(batchForm.quantity || 0),
+            purchasePrice: Number(batchForm.purchasePrice || 0),
+            sellingPrice: Number(batchForm.sellingPrice || 0),
+            expiryDate: batchForm.expiryDate || null,
+            notes: batchForm.notes || null,
+          }),
+        });
+        setFeedback({
+          type: 'success',
+          text: `Batch ${batchForm.batchNumber} added to ${batchProduct.name}.`,
+        });
+      }
+      setEditingBatchId(null);
       setBatchProduct(null);
       await fetchProducts(page);
     } catch (err) {
@@ -525,9 +594,127 @@ export function ProductsPage() {
             <option value="low">Low Stock</option>
             <option value="out">Out of Stock</option>
           </select>
+          <div className="md:col-span-12 flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <select
+                value={sortOption}
+                onChange={(e) => setSortOption(e.target.value)}
+                aria-label="Sort products"
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+              >
+                <option value="name:asc">Sort: Name (A–Z)</option>
+                <option value="name:desc">Sort: Name (Z–A)</option>
+                <option value="currentStock:asc">Sort: Stock (Low → High)</option>
+                <option value="currentStock:desc">Sort: Stock (High → Low)</option>
+                <option value="sellingPrice:desc">Sort: Price (High → Low)</option>
+                <option value="sellingPrice:asc">Sort: Price (Low → High)</option>
+                <option value="createdAt:desc">Sort: Newest Added</option>
+              </select>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeInactive}
+                  onChange={(e) => setIncludeInactive(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                Show Inactive / Archived
+              </label>
+            </div>
+            <span className="text-xs text-slate-500">
+              Showing {products.length} of {pagination.total} products
+            </span>
+          </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Card View (Zero Horizontal Scroll on Phones) */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {loading ? (
+            <div className="p-10 text-center">
+              <Loader2 className="mx-auto h-5 w-5 animate-spin text-navy-900" />
+            </div>
+          ) : products.length === 0 ? (
+            <div className="p-10 text-center">
+              <Package className="mx-auto h-8 w-8 text-slate-300" />
+              <p className="mt-2 text-sm font-medium text-slate-600">No products found</p>
+            </div>
+          ) : (
+            products.map((p) => {
+              const isOut = p.currentStock <= 0;
+              const isLow = !isOut && p.currentStock <= p.minimumStockLevel;
+              return (
+                <div key={p.id} className={`p-4 space-y-2.5 ${!p.isActive ? 'bg-slate-50/80 opacity-75' : ''}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-navy-900 leading-snug">{p.name}</div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                        <span className="font-mono font-semibold text-slate-700">{p.partNumber}</span>
+                        {p.material && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold">
+                            {p.material}
+                          </span>
+                        )}
+                        {!p.isActive && (
+                          <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                            INACTIVE
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                        isOut
+                          ? 'bg-red-50 text-red-700'
+                          : isLow
+                            ? 'bg-amber-50 text-amber-700'
+                            : 'bg-emerald-50 text-emerald-700'
+                      }`}
+                    >
+                      {p.currentStock} {p.unit}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <span>HSN: {p.hsnSacCode} • GST {Number(p.gstRate)}%</span>
+                    <span className="font-bold text-slate-900">
+                      {formatINR(p.sellingPrice)} <span className="font-normal text-slate-400">(Cost {formatINR(p.purchasePrice)})</span>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => openBatches(p)}
+                      className="min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Batches
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEdit(p)}
+                      className="min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-navy-900 hover:bg-slate-50"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleActive(p)}
+                      className="min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      {p.isActive ? 'Disable' : 'Enable'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(p)}
+                      className="min-h-[38px] rounded-lg border border-red-200 text-xs font-semibold text-red-600 hover:bg-red-50"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
               <tr>
@@ -634,7 +821,19 @@ export function ProductsPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleDeleteProduct(p)}
+                            onClick={() => void handleToggleActive(p)}
+                            className={`rounded-lg p-1.5 ${
+                              p.isActive
+                                ? 'text-slate-500 hover:bg-amber-50 hover:text-amber-700'
+                                : 'text-emerald-600 hover:bg-emerald-50'
+                            }`}
+                            title={p.isActive ? 'Deactivate product' : 'Activate product'}
+                          >
+                            <Power className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete(p)}
                             className="rounded-lg p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600"
                             title="Delete product"
                           >
@@ -1024,13 +1223,22 @@ export function ProductsPage() {
                             </span>
                           )}
                         </div>
-                        <div className="text-right">
-                          <span className="font-semibold text-slate-900">
-                            Qty: {b.currentQuantity}
-                          </span>
-                          <span className="ml-3 text-slate-500">
-                            Rate: {formatINR(b.sellingPrice)}
-                          </span>
+                        <div className="flex items-center gap-3 text-right">
+                          <div>
+                            <span className="font-semibold text-slate-900">
+                              Qty: {b.currentQuantity}
+                            </span>
+                            <span className="ml-3 text-slate-500">
+                              Rate: {formatINR(b.sellingPrice)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => startEditBatch(b)}
+                            className="rounded border border-slate-200 px-2 py-1 text-[11px] font-semibold text-navy-900 hover:bg-slate-100"
+                          >
+                            Edit
+                          </button>
                         </div>
                       </div>
                     ))}
@@ -1042,7 +1250,30 @@ export function ProductsPage() {
                 onSubmit={handleAddBatch}
                 className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3"
               >
-                <h3 className="text-xs font-semibold uppercase text-navy-900">Add New Batch</h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold uppercase text-navy-900">
+                    {editingBatchId ? 'Edit Batch Details' : 'Add New Batch'}
+                  </h3>
+                  {editingBatchId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingBatchId(null);
+                        setBatchForm({
+                          batchNumber: '',
+                          quantity: '10',
+                          purchasePrice: batchProduct.purchasePrice,
+                          sellingPrice: batchProduct.sellingPrice,
+                          expiryDate: '',
+                          notes: '',
+                        });
+                      }}
+                      className="text-xs text-slate-500 hover:underline"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
                 {modalError && (
                   <div className="rounded border border-red-200 bg-red-50 p-2 text-xs text-red-700">
                     {modalError}
@@ -1062,15 +1293,16 @@ export function ProductsPage() {
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold uppercase text-slate-600">
-                      Quantity *
+                      {editingBatchId ? 'Current Qty (Adjust via Inventory)' : 'Quantity *'}
                     </label>
                     <input
                       type="number"
-                      min={1}
-                      required
+                      min={editingBatchId ? 0 : 1}
+                      required={!editingBatchId}
+                      disabled={Boolean(editingBatchId)}
                       value={batchForm.quantity}
                       onChange={(e) => setBatchForm({ ...batchForm, quantity: e.target.value })}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm disabled:bg-slate-100"
                     />
                   </div>
                   <div>
@@ -1131,7 +1363,7 @@ export function ProductsPage() {
                     className="inline-flex items-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-xs font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
                   >
                     {savingBatch && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    Add Batch &amp; Update Stock
+                    {editingBatchId ? 'Save Batch Changes' : 'Add Batch & Update Stock'}
                   </button>
                 </div>
               </form>
@@ -1256,6 +1488,32 @@ export function ProductsPage() {
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmDelete)}
+        title="Delete Product?"
+        description={
+          confirmDelete
+            ? `Permanently delete "${confirmDelete.name}" (${confirmDelete.partNumber})? If it has invoice or stock history, you will be prompted to safely archive it instead.`
+            : ''
+        }
+        confirmLabel="Delete Product"
+        onConfirm={() => confirmDelete && void executeDeleteProduct(confirmDelete)}
+        onCancel={() => setConfirmDelete(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmArchive)}
+        title="Archive Product Instead?"
+        description={
+          confirmArchive
+            ? `${confirmArchive.reason} Archiving hides it from new bills while preserving all historical GST invoices and stock records.`
+            : ''
+        }
+        confirmLabel="Archive Product"
+        tone="warning"
+        onConfirm={() => confirmArchive && void executeArchiveProduct(confirmArchive.product)}
+        onCancel={() => setConfirmArchive(null)}
+      />
     </div>
   );
 }

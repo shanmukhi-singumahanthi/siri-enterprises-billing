@@ -79,9 +79,23 @@ productsRouter.get(
     const material = typeof req.query.material === 'string' ? req.query.material.trim() : '';
     const stockStatus = typeof req.query.stockStatus === 'string' ? req.query.stockStatus.trim() : '';
     const includeInactive = req.query.includeInactive === 'true';
+    const sortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'name';
+    const sortDir = req.query.sortDir === 'desc' ? 'desc' : 'asc';
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 50));
     const offset = (page - 1) * limit;
+
+    const sortColumnMap = {
+      name: products.name,
+      partNumber: products.partNumber,
+      sellingPrice: products.sellingPrice,
+      purchasePrice: products.purchasePrice,
+      currentStock: products.currentStock,
+      createdAt: products.createdAt,
+    } as const;
+    const primarySortCol =
+      sortColumnMap[sortBy as keyof typeof sortColumnMap] ?? products.name;
+    const primaryOrder = sortDir === 'desc' ? desc(primarySortCol) : asc(primarySortCol);
 
     const conditions = [];
     if (!includeInactive) {
@@ -158,7 +172,7 @@ productsRouter.get(
         .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
         .leftJoin(suppliers, eq(products.defaultSupplierId, suppliers.id))
         .where(whereClause)
-        .orderBy(asc(products.name), asc(products.partNumber))
+        .orderBy(primaryOrder, asc(products.partNumber))
         .limit(limit)
         .offset(offset),
       db
@@ -788,5 +802,97 @@ productsRouter.post(
     });
 
     res.status(201).json(result);
+  })
+);
+
+/**
+ * PATCH /api/products/:id/status
+ * Activate or deactivate a product without deleting historical records.
+ */
+productsRouter.patch(
+  '/:id/status',
+  asyncHandler(async (req, res) => {
+    const isActive = Boolean(req.body?.isActive);
+    const db = getDb();
+
+    const [updated] = await db
+      .update(products)
+      .set({ isActive, updatedAt: new Date() })
+      .where(eq(products.id, req.params.id))
+      .returning();
+
+    if (!updated) {
+      throw new AppError(404, 'Product not found.', 'NOT_FOUND');
+    }
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: isActive ? 'PRODUCT_ACTIVATED' : 'PRODUCT_DEACTIVATED',
+      entityType: 'PRODUCT',
+      entityId: updated.id,
+      details: { name: updated.name, partNumber: updated.partNumber, isActive },
+      req,
+    });
+
+    res.json({
+      message: isActive ? 'Product activated.' : 'Product deactivated.',
+      product: updated,
+    });
+  })
+);
+
+const updateBatchSchema = z.object({
+  batchNumber: z.string().trim().min(1, 'Batch number is required').max(100),
+  purchasePrice: z.coerce.number().min(0),
+  sellingPrice: z.coerce.number().min(0),
+  manufacturingDate: z.string().trim().max(20).nullable().optional(),
+  expiryDate: z.string().trim().max(20).nullable().optional(),
+  notes: z.string().trim().max(500).nullable().optional(),
+});
+
+/**
+ * PATCH /api/products/:id/batches/:batchId
+ * Edit batch metadata (batch number, prices, expiry date, notes) with audit trail.
+ */
+productsRouter.patch(
+  '/:id/batches/:batchId',
+  asyncHandler(async (req, res) => {
+    const data = updateBatchSchema.parse(req.body);
+    const db = getDb();
+
+    const [updated] = await db
+      .update(productBatches)
+      .set({
+        batchNumber: data.batchNumber,
+        purchasePrice: data.purchasePrice.toFixed(2),
+        sellingPrice: data.sellingPrice.toFixed(2),
+        manufacturingDate: data.manufacturingDate || null,
+        expiryDate: data.expiryDate || null,
+        notes: data.notes || null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(productBatches.id, req.params.batchId), eq(productBatches.productId, req.params.id))
+      )
+      .returning();
+
+    if (!updated) {
+      throw new AppError(404, 'Batch not found for this product.', 'NOT_FOUND');
+    }
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'BATCH_UPDATED',
+      entityType: 'PRODUCT_BATCH',
+      entityId: updated.id,
+      details: {
+        productId: req.params.id,
+        batchNumber: updated.batchNumber,
+        expiryDate: updated.expiryDate,
+      },
+      req,
+    });
+
+    res.json({ message: 'Batch updated successfully.', batch: updated });
   })
 );

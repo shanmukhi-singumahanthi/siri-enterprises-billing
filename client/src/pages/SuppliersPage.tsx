@@ -10,10 +10,13 @@ import {
   Mail,
   Loader2,
   AlertCircle,
+  Download,
+  Power,
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
-import { formatINR } from '@/lib/format';
+import { downloadUrl, formatINR } from '@/lib/format';
 import { INDIAN_STATES } from '@shared/types';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 
 interface SupplierRow {
   id: string;
@@ -26,6 +29,7 @@ interface SupplierRow {
   stateCode: string | null;
   gstin: string | null;
   notes: string | null;
+  isActive: boolean;
   purchaseCount: number;
   totalPurchased: string;
 }
@@ -46,6 +50,9 @@ export function SuppliersPage() {
   const [suppliers, setSuppliers] = useState<SupplierRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [sortOption, setSortOption] = useState('name:asc');
+  const [includeInactive, setIncludeInactive] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<SupplierRow | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -55,8 +62,13 @@ export function SuppliersPage() {
   async function fetchSuppliers(q = search) {
     setLoading(true);
     try {
-      const qs = q.trim() ? `?search=${encodeURIComponent(q.trim())}` : '';
-      const res = await apiRequest<{ suppliers: SupplierRow[] }>(`/api/suppliers${qs}`);
+      const params = new URLSearchParams();
+      if (q.trim()) params.set('search', q.trim());
+      if (includeInactive) params.set('includeInactive', 'true');
+      const [sortBy, sortDir] = sortOption.split(':');
+      if (sortBy) params.set('sortBy', sortBy);
+      if (sortDir) params.set('sortDir', sortDir);
+      const res = await apiRequest<{ suppliers: SupplierRow[] }>(`/api/suppliers?${params.toString()}`);
       setSuppliers(res.suppliers);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load suppliers.');
@@ -68,7 +80,7 @@ export function SuppliersPage() {
   useEffect(() => {
     const timer = setTimeout(() => void fetchSuppliers(search), 250);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, sortOption, includeInactive]);
 
   function openAdd() {
     setEditingId(null);
@@ -119,13 +131,27 @@ export function SuppliersPage() {
     }
   }
 
-  async function handleDelete(s: SupplierRow) {
-    if (!confirm(`Delete supplier "${s.name}"?`)) return;
+  async function handleToggleActive(s: SupplierRow) {
+    setError(null);
+    try {
+      await apiRequest(`/api/suppliers/${s.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: !s.isActive }),
+      });
+      await fetchSuppliers(search);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update supplier status.');
+    }
+  }
+
+  async function executeDelete(s: SupplierRow) {
     setError(null);
     try {
       await apiRequest(`/api/suppliers/${s.id}`, { method: 'DELETE' });
+      setConfirmDelete(null);
       await fetchSuppliers(search);
     } catch (err) {
+      setConfirmDelete(null);
       setError(err instanceof Error ? err.message : 'Unable to delete supplier.');
     }
   }
@@ -139,14 +165,24 @@ export function SuppliersPage() {
             Manage orthopaedic implant &amp; surgical instrument manufacturers and distributors.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openAdd}
-          className="inline-flex items-center gap-2 rounded-lg bg-navy-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-navy-800"
-        >
-          <Plus className="h-4 w-4" />
-          Add Supplier
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => downloadUrl('/api/suppliers/export', 'siri-suppliers.csv')}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="h-4 w-4" />
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={openAdd}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800"
+          >
+            <Plus className="h-4 w-4" />
+            Add Supplier
+          </button>
+        </div>
       </div>
 
       {error && !modalOpen && (
@@ -167,12 +203,82 @@ export function SuppliersPage() {
               className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-navy-700"
             />
           </div>
-          <span className="text-xs font-medium text-slate-500">
-            {suppliers.length} supplier{suppliers.length === 1 ? '' : 's'}
-          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              value={sortOption}
+              onChange={(e) => setSortOption(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+            >
+              <option value="name:asc">Name (A–Z)</option>
+              <option value="name:desc">Name (Z–A)</option>
+              <option value="createdAt:desc">Newest First</option>
+            </select>
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeInactive}
+                onChange={(e) => setIncludeInactive(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Show Inactive
+            </label>
+            <span className="text-xs font-medium text-slate-500">
+              {suppliers.length} supplier{suppliers.length === 1 ? '' : 's'}
+            </span>
+          </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Cards */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {loading ? (
+            <div className="p-8 text-center">
+              <Loader2 className="mx-auto h-5 w-5 animate-spin text-navy-900" />
+            </div>
+          ) : suppliers.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">No suppliers found</div>
+          ) : (
+            suppliers.map((s) => (
+              <div key={s.id} className={`p-4 space-y-2 ${!s.isActive ? 'bg-slate-50 opacity-75' : ''}`}>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-navy-900">{s.name}</div>
+                    {s.contactPerson && <div className="text-xs text-slate-600">{s.contactPerson}</div>}
+                  </div>
+                  <span className="font-bold text-sm text-slate-900">{formatINR(s.totalPurchased)}</span>
+                </div>
+                <div className="text-xs text-slate-600 flex flex-wrap gap-3">
+                  {s.phone && <span>{s.phone}</span>}
+                  {s.gstin && <span className="font-mono">GSTIN: {s.gstin}</span>}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openEdit(s)}
+                    className="min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-navy-900"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleActive(s)}
+                    className="min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-slate-700"
+                  >
+                    {s.isActive ? 'Disable' : 'Enable'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(s)}
+                    className="min-h-[38px] rounded-lg border border-red-200 text-xs font-semibold text-red-600"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
               <tr>
@@ -249,7 +355,19 @@ export function SuppliersPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleDelete(s)}
+                          onClick={() => void handleToggleActive(s)}
+                          className={`rounded-lg p-1.5 ${
+                            s.isActive
+                              ? 'text-slate-500 hover:bg-amber-50 hover:text-amber-700'
+                              : 'text-emerald-600 hover:bg-emerald-50'
+                          }`}
+                          title={s.isActive ? 'Deactivate supplier' : 'Activate supplier'}
+                        >
+                          <Power className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(s)}
                           className="rounded-lg p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600"
                           title="Delete supplier"
                         >
@@ -398,6 +516,18 @@ export function SuppliersPage() {
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmDelete)}
+        title="Delete Supplier?"
+        description={
+          confirmDelete
+            ? `Permanently delete supplier "${confirmDelete.name}"? Suppliers with purchase history cannot be deleted (use Disable instead).`
+            : ''
+        }
+        confirmLabel="Delete Supplier"
+        onConfirm={() => confirmDelete && void executeDelete(confirmDelete)}
+        onCancel={() => setConfirmDelete(null)}
+      />
     </div>
   );
 }

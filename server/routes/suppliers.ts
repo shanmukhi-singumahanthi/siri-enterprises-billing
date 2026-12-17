@@ -6,6 +6,7 @@ import { purchases, suppliers } from '../db/schema.js';
 import { requireOwner } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../utils/audit.js';
+import { toCsvString } from '../utils/csv.js';
 
 export const suppliersRouter = Router();
 
@@ -36,8 +37,14 @@ suppliersRouter.get(
   asyncHandler(async (req, res) => {
     const db = getDb();
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const includeInactive = req.query.includeInactive === 'true';
+    const sortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'name';
+    const sortDir = req.query.sortDir === 'desc' ? 'desc' : 'asc';
 
-    const conditions = [eq(suppliers.isActive, true)];
+    const conditions = [];
+    if (!includeInactive) {
+      conditions.push(eq(suppliers.isActive, true));
+    }
     if (search) {
       const pattern = `%${search}%`;
       conditions.push(
@@ -49,6 +56,9 @@ suppliersRouter.get(
         )!
       );
     }
+
+    const sortCol = sortBy === 'createdAt' ? suppliers.createdAt : suppliers.name;
+    const orderClause = sortDir === 'desc' ? desc(sortCol) : asc(sortCol);
 
     const rows = await db
       .select({
@@ -68,10 +78,66 @@ suppliersRouter.get(
         totalPurchased: sql<string>`coalesce((select sum(p.grand_total) from purchases p where p.supplier_id = ${suppliers.id} and p.status = 'CONFIRMED'), 0)::text`,
       })
       .from(suppliers)
-      .where(and(...conditions))
-      .orderBy(asc(suppliers.name));
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(orderClause);
 
     res.json({ suppliers: rows });
+  })
+);
+
+suppliersRouter.get(
+  '/export',
+  asyncHandler(async (_req, res) => {
+    const db = getDb();
+    const rows = await db.select().from(suppliers).orderBy(asc(suppliers.name));
+    const csv = toCsvString(
+      ['Supplier Name', 'Contact Person', 'Phone', 'Email', 'GSTIN', 'State', 'State Code', 'Address', 'Status'],
+      rows.map((s) => [
+        s.name,
+        s.contactPerson || '',
+        s.phone || '',
+        s.email || '',
+        s.gstin || '',
+        s.state || '',
+        s.stateCode || '',
+        s.address || '',
+        s.isActive ? 'ACTIVE' : 'INACTIVE',
+      ])
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="siri-suppliers.csv"');
+    res.send(csv);
+  })
+);
+
+suppliersRouter.patch(
+  '/:id/status',
+  asyncHandler(async (req, res) => {
+    const isActive = Boolean(req.body?.isActive);
+    const db = getDb();
+    const [updated] = await db
+      .update(suppliers)
+      .set({ isActive, updatedAt: new Date() })
+      .where(eq(suppliers.id, req.params.id))
+      .returning();
+
+    if (!updated) {
+      throw new AppError(404, 'Supplier not found.', 'NOT_FOUND');
+    }
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: isActive ? 'SUPPLIER_ACTIVATED' : 'SUPPLIER_DEACTIVATED',
+      entityType: 'SUPPLIER',
+      entityId: updated.id,
+      details: { name: updated.name, isActive },
+      req,
+    });
+
+    res.json({
+      message: isActive ? 'Supplier activated.' : 'Supplier deactivated.',
+      supplier: updated,
+    });
   })
 );
 
