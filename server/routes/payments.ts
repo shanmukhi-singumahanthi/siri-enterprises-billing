@@ -12,6 +12,7 @@ import {
 import { requireOwner } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../utils/audit.js';
+import { toCsvString } from '../utils/csv.js';
 import { amountToIndianWords, getIndianFinancialYear, round2 } from '../utils/gst.js';
 
 export const paymentsRouter = Router();
@@ -161,6 +162,67 @@ paymentsRouter.get('/', async (req, res, next) => {
         totalUnallocated,
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ============================================================================
+// GET /api/payments/export — CSV export of payment history
+// ============================================================================
+paymentsRouter.get('/export', async (_req, res, next) => {
+  try {
+    const db = getDb();
+    const rows = await db
+      .select({
+        receiptNumber: payments.receiptNumber,
+        paymentDate: payments.paymentDate,
+        customerName: customers.customerName,
+        hospitalName: customers.hospitalName,
+        paymentMethod: payments.paymentMethod,
+        referenceNumber: payments.referenceNumber,
+        amount: payments.amount,
+        unallocatedAmount: payments.unallocatedAmount,
+        status: payments.status,
+        remarks: payments.remarks,
+      })
+      .from(payments)
+      .innerJoin(customers, eq(payments.customerId, customers.id))
+      .orderBy(desc(payments.paymentDate), desc(payments.createdAt));
+
+    const csv = toCsvString(
+      [
+        'Receipt #',
+        'Date',
+        'Customer',
+        'Hospital',
+        'Method',
+        'Reference #',
+        'Amount (INR)',
+        'Unallocated (INR)',
+        'Status',
+        'Remarks',
+      ],
+      rows.map((r) => [
+        r.receiptNumber,
+        r.paymentDate,
+        r.customerName,
+        r.hospitalName || '',
+        r.paymentMethod,
+        r.referenceNumber || '',
+        r.amount,
+        r.unallocatedAmount,
+        r.status,
+        r.remarks || '',
+      ])
+    );
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="siri-payments-${new Date().toISOString().slice(0, 10)}.csv"`
+    );
+    res.send(csv);
   } catch (err) {
     next(err);
   }
@@ -515,6 +577,131 @@ paymentsRouter.post('/', async (req, res, next) => {
     res.status(201).json({
       message: `Payment ${created.paymentRow.receiptNumber} recorded successfully.`,
       payment: created.paymentRow,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const editPaymentSchema = z.object({
+  paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid payment date (YYYY-MM-DD)'),
+  paymentMethod: z.enum(PAYMENT_METHODS),
+  referenceNumber: z.string().trim().max(120).optional().or(z.literal('')),
+  remarks: z.string().trim().max(1000).optional().or(z.literal('')),
+  amount: z.coerce.number().positive('Amount must be greater than 0'),
+  editReason: z.string().trim().min(3, 'Please provide a short reason for editing this payment').max(300),
+});
+
+// ============================================================================
+// PUT /api/payments/:id — Audited Payment Edit (recalculates balances safely)
+// ============================================================================
+paymentsRouter.put('/:id', async (req, res, next) => {
+  try {
+    const db = getDb();
+    const id = req.params.id;
+    const parsed = editPaymentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(
+        400,
+        'Invalid payment update details.',
+        'VALIDATION_ERROR',
+        parsed.error.flatten().fieldErrors
+      );
+    }
+
+    const d = parsed.data;
+    const newAmount = round2(d.amount);
+
+    const result = await db.transaction(async (tx) => {
+      const [existing] = await tx.select().from(payments).where(eq(payments.id, id)).limit(1);
+      if (!existing) {
+        throw new AppError(404, 'Payment not found.', 'PAYMENT_NOT_FOUND');
+      }
+      if (existing.status !== 'COMPLETED') {
+        throw new AppError(400, 'Reversed payments cannot be edited.', 'PAYMENT_REVERSED');
+      }
+
+      const allocs = await tx
+        .select()
+        .from(paymentAllocations)
+        .where(eq(paymentAllocations.paymentId, id));
+
+      const allocatedTotal = round2(allocs.reduce((s, a) => s + Number(a.allocatedAmount), 0));
+      if (newAmount + 0.009 < allocatedTotal) {
+        throw new AppError(
+          400,
+          `Amount cannot be less than already allocated invoices total (₹${allocatedTotal.toFixed(2)}). Reverse and re-record if reducing below allocated invoices.`,
+          'AMOUNT_BELOW_ALLOCATED'
+        );
+      }
+
+      const oldAmount = Number(existing.amount);
+      const delta = round2(newAmount - oldAmount);
+      const newUnallocated = round2(Math.max(0, newAmount - allocatedTotal));
+
+      if (Math.abs(delta) > 0.009) {
+        const [customer] = await tx
+          .select()
+          .from(customers)
+          .where(eq(customers.id, existing.customerId))
+          .limit(1);
+        if (customer) {
+          const updatedOutstanding = round2(
+            Math.max(0, Number(customer.outstandingBalance) - delta)
+          );
+          await tx
+            .update(customers)
+            .set({ outstandingBalance: updatedOutstanding.toFixed(2), updatedAt: new Date() })
+            .where(eq(customers.id, customer.id));
+        }
+      }
+
+      const [updated] = await tx
+        .update(payments)
+        .set({
+          paymentDate: d.paymentDate,
+          paymentMethod: d.paymentMethod,
+          referenceNumber: d.referenceNumber || null,
+          remarks: d.remarks || null,
+          amount: newAmount.toFixed(2),
+          unallocatedAmount: newUnallocated.toFixed(2),
+          updatedAt: new Date(),
+        })
+        .where(eq(payments.id, id))
+        .returning();
+
+      return { before: existing, after: updated };
+    });
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'PAYMENT_EDITED',
+      entityType: 'payment',
+      entityId: id,
+      details: {
+        receiptNumber: result.after.receiptNumber,
+        editReason: d.editReason,
+        before: {
+          paymentDate: result.before.paymentDate,
+          paymentMethod: result.before.paymentMethod,
+          referenceNumber: result.before.referenceNumber,
+          amount: result.before.amount,
+          remarks: result.before.remarks,
+        },
+        after: {
+          paymentDate: result.after.paymentDate,
+          paymentMethod: result.after.paymentMethod,
+          referenceNumber: result.after.referenceNumber,
+          amount: result.after.amount,
+          remarks: result.after.remarks,
+        },
+      },
+      req,
+    });
+
+    res.json({
+      message: `Payment ${result.after.receiptNumber} updated (audit trail logged).`,
+      payment: result.after,
     });
   } catch (err) {
     next(err);

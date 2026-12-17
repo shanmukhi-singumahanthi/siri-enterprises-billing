@@ -5,6 +5,8 @@ import {
   Banknote,
   CheckCircle2,
   CreditCard,
+  Download,
+  Pencil,
   Plus,
   Printer,
   Receipt,
@@ -14,7 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { formatDateIN, formatINR } from '@/lib/format';
+import { downloadUrl, formatDateIN, formatINR } from '@/lib/format';
+import { useDebounce } from '@/hooks/useDebounce';
 
 interface PaymentAllocation {
   invoiceId: string;
@@ -131,8 +134,18 @@ export function PaymentsPage() {
   });
 
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 250);
   const [methodFilter, setMethodFilter] = useState('');
   const [onlyOverdue, setOnlyOverdue] = useState(false);
+
+  // Edit Payment Modal (with mandatory audit reason)
+  const [editingPayment, setEditingPayment] = useState<PaymentItem | null>(null);
+  const [editDate, setEditDate] = useState('');
+  const [editAmount, setEditAmount] = useState('');
+  const [editMethod, setEditMethod] = useState<'CASH' | 'UPI' | 'BANK_TRANSFER' | 'CHEQUE' | 'OTHER'>('UPI');
+  const [editRef, setEditRef] = useState('');
+  const [editRemarks, setEditRemarks] = useState('');
+  const [editReason, setEditReason] = useState('');
 
   // Record Payment Modal state
   const [showRecordModal, setShowRecordModal] = useState(false);
@@ -160,7 +173,7 @@ export function PaymentsPage() {
     setError(null);
     try {
       const qs = new URLSearchParams();
-      if (search.trim()) qs.set('search', search.trim());
+      if (debouncedSearch.trim()) qs.set('search', debouncedSearch.trim());
       if (methodFilter) qs.set('method', methodFilter);
 
       const [payRes, outRes] = await Promise.all([
@@ -185,7 +198,7 @@ export function PaymentsPage() {
     } finally {
       setLoading(false);
     }
-  }, [search, methodFilter, onlyOverdue]);
+  }, [debouncedSearch, methodFilter, onlyOverdue]);
 
   useEffect(() => {
     void loadAll();
@@ -315,6 +328,42 @@ export function PaymentsPage() {
     }
   };
 
+  const openEditPayment = (p: PaymentItem) => {
+    setEditingPayment(p);
+    setEditDate(p.paymentDate);
+    setEditAmount(String(Number(p.amount)));
+    setEditMethod((p.paymentMethod as typeof editMethod) || 'UPI');
+    setEditRef(p.referenceNumber ?? '');
+    setEditRemarks(p.remarks ?? '');
+    setEditReason('');
+    setError(null);
+  };
+
+  const handleSaveEditPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPayment) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await api.put<{ message: string }>(`/api/payments/${editingPayment.id}`, {
+        paymentDate: editDate,
+        amount: Number(editAmount),
+        paymentMethod: editMethod,
+        referenceNumber: editRef.trim() || undefined,
+        remarks: editRemarks.trim() || undefined,
+        editReason: editReason.trim(),
+      });
+      setEditingPayment(null);
+      setToast(res.message);
+      setTimeout(() => setToast(null), 4000);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update payment.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleReversePayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reversingPayment) return;
@@ -360,13 +409,22 @@ export function PaymentsPage() {
             Record Cash, UPI, Bank Transfer, or Cheque collections, allocate across multiple invoices, and issue receipts.
           </p>
         </div>
-        <button
-          onClick={() => void openRecordPaymentModal()}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0F2744] text-white text-sm font-semibold hover:bg-[#193A63] transition shadow-sm"
-        >
-          <Plus className="w-4 h-4" />
-          Record Payment
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => downloadUrl('/api/payments/export', 'siri-payments.csv')}
+            className="inline-flex min-h-[42px] items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="w-4 h-4" />
+            Export CSV
+          </button>
+          <button
+            onClick={() => void openRecordPaymentModal()}
+            className="inline-flex min-h-[42px] items-center gap-2 px-4 py-2 rounded-lg bg-[#0F2744] text-white text-sm font-semibold hover:bg-[#193A63] transition shadow-sm"
+          >
+            <Plus className="w-4 h-4" />
+            Record Payment
+          </button>
+        </div>
       </div>
 
       {toast && (
@@ -495,7 +553,72 @@ export function PaymentsPage() {
 
         {/* Tab 1: Payment History */}
         {tab === 'history' && (
-          <div className="overflow-x-auto">
+          <>
+            {/* Mobile Payment Cards */}
+            <div className="divide-y divide-slate-100 md:hidden">
+              {loading ? (
+                <div className="p-8 text-center text-slate-400">Loading payments...</div>
+              ) : paymentsList.length === 0 ? (
+                <div className="p-8 text-center text-slate-400">No payments recorded yet.</div>
+              ) : (
+                paymentsList.map((p) => (
+                  <div key={p.id} className="p-4 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-mono text-sm font-bold text-[#0F2744]">
+                          {p.receiptNumber}
+                        </div>
+                        <div className="text-sm font-semibold text-slate-900">{p.customerName}</div>
+                        <div className="text-xs text-slate-500">
+                          {formatDateIN(p.paymentDate)} • {METHOD_LABELS[p.paymentMethod] ?? p.paymentMethod}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-base font-bold text-slate-900">{formatINR(p.amount)}</div>
+                        <span
+                          className={`inline-flex px-2 py-0.5 text-[10px] font-semibold rounded-full border ${
+                            p.status === 'COMPLETED'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-red-50 text-red-700 border-red-200'
+                          }`}
+                        >
+                          {p.status}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                      <button
+                        onClick={() => void openReceipt(p.id)}
+                        className="min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-slate-700"
+                      >
+                        Receipt
+                      </button>
+                      {p.status === 'COMPLETED' && (
+                        <>
+                          <button
+                            onClick={() => openEditPayment(p)}
+                            className="min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-[#0F2744]"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            onClick={() => {
+                              setReversingPayment(p);
+                              setReverseReason('');
+                            }}
+                            className="min-h-[38px] rounded-lg border border-red-200 text-xs font-semibold text-red-600"
+                          >
+                            Reverse
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
                 <tr>
@@ -589,16 +712,25 @@ export function PaymentsPage() {
                             Receipt
                           </button>
                           {p.status === 'COMPLETED' && (
-                            <button
-                              onClick={() => {
-                                setReversingPayment(p);
-                                setReverseReason('');
-                              }}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-red-200 text-red-600 hover:bg-red-50"
-                              title="Reverse Payment"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                            </button>
+                            <>
+                              <button
+                                onClick={() => openEditPayment(p)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-slate-200 text-[#0F2744] hover:bg-slate-100"
+                                title="Edit Payment (Audited)"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setReversingPayment(p);
+                                  setReverseReason('');
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded border border-red-200 text-red-600 hover:bg-red-50"
+                                title="Reverse Payment"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -608,6 +740,7 @@ export function PaymentsPage() {
               </tbody>
             </table>
           </div>
+          </>
         )}
 
         {/* Tab 2: Unpaid & Overdue Invoices */}
@@ -959,6 +1092,116 @@ export function PaymentsPage() {
                   className="px-5 py-2 text-sm font-semibold rounded-lg bg-[#0F2744] text-white hover:bg-[#193A63] disabled:opacity-50"
                 >
                   {submitting ? 'Saving...' : 'Save Payment & Generate Receipt'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Payment Modal (Audited) */}
+      {editingPayment && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-[#0F2744]">
+                Edit Payment {editingPayment.receiptNumber}
+              </h2>
+              <button
+                onClick={() => setEditingPayment(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              All edits are saved with a permanent before/after audit log entry. Customer balances recalculate automatically.
+            </p>
+            <form onSubmit={handleSaveEditPayment} className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={editDate}
+                    onChange={(e) => setEditDate(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Amount (₹) *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={editAmount}
+                    onChange={(e) => setEditAmount(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Method *</label>
+                  <select
+                    value={editMethod}
+                    onChange={(e) => setEditMethod(e.target.value as typeof editMethod)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    {Object.entries(METHOD_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Reference / UTR #</label>
+                  <input
+                    type="text"
+                    value={editRef}
+                    onChange={(e) => setEditRef(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Remarks</label>
+                <input
+                  type="text"
+                  value={editRemarks}
+                  onChange={(e) => setEditRemarks(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Audit Reason for Edit *
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  placeholder="e.g., Corrected UTR reference number / payment mode"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingPayment(null)}
+                  className="min-h-[42px] px-4 py-2 text-sm rounded-lg border border-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[42px] px-4 py-2 text-sm font-semibold rounded-lg bg-[#0F2744] text-white hover:bg-[#193A63] disabled:opacity-50"
+                >
+                  {submitting ? 'Saving...' : 'Save Audited Edit'}
                 </button>
               </div>
             </form>

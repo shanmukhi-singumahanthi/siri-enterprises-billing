@@ -12,10 +12,12 @@ import {
   Stethoscope,
   Loader2,
   AlertCircle,
+  Power,
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { formatDateIN, formatINR } from '@/lib/format';
 import { INDIAN_STATES } from '@shared/types';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 
 interface CustomerRow {
   id: string;
@@ -33,6 +35,7 @@ interface CustomerRow {
   openingBalance: string;
   outstandingBalance: string;
   notes: string | null;
+  isActive: boolean;
   invoiceCount: number;
   totalPurchases: string;
   totalPaid: string;
@@ -92,6 +95,9 @@ export function CustomersPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [onlyOutstanding, setOnlyOutstanding] = useState(false);
+  const [includeInactive, setIncludeInactive] = useState(false);
+  const [sortOption, setSortOption] = useState('customerName:asc');
+  const [confirmDelete, setConfirmDelete] = useState<CustomerRow | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -108,6 +114,10 @@ export function CustomersPage() {
       const params = new URLSearchParams();
       if (search.trim()) params.set('search', search.trim());
       if (onlyOutstanding) params.set('onlyOutstanding', 'true');
+      if (includeInactive) params.set('includeInactive', 'true');
+      const [sortBy, sortDir] = sortOption.split(':');
+      if (sortBy) params.set('sortBy', sortBy);
+      if (sortDir) params.set('sortDir', sortDir);
       const res = await apiRequest<{
         customers: CustomerRow[];
         summary: typeof summary;
@@ -124,7 +134,7 @@ export function CustomersPage() {
   useEffect(() => {
     const t = setTimeout(() => void fetchCustomers(), 250);
     return () => clearTimeout(t);
-  }, [search, onlyOutstanding]);
+  }, [search, onlyOutstanding, includeInactive, sortOption]);
 
   function openAdd() {
     setEditingId(null);
@@ -208,13 +218,27 @@ export function CustomersPage() {
     }
   }
 
-  async function handleDelete(c: CustomerRow) {
-    if (!confirm(`Delete customer "${c.customerName}"?`)) return;
+  async function handleToggleActive(c: CustomerRow) {
+    setError(null);
+    try {
+      await apiRequest(`/api/customers/${c.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: !c.isActive }),
+      });
+      await fetchCustomers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update customer status.');
+    }
+  }
+
+  async function executeDelete(c: CustomerRow) {
     setError(null);
     try {
       await apiRequest(`/api/customers/${c.id}`, { method: 'DELETE' });
+      setConfirmDelete(null);
       await fetchCustomers();
     } catch (err) {
+      setConfirmDelete(null);
       setError(err instanceof Error ? err.message : 'Unable to delete customer.');
     }
   }
@@ -284,18 +308,105 @@ export function CustomersPage() {
               className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-navy-700"
             />
           </div>
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
-            <input
-              type="checkbox"
-              checked={onlyOutstanding}
-              onChange={(e) => setOnlyOutstanding(e.target.checked)}
-              className="rounded border-slate-300 text-navy-900"
-            />
-            Show only outstanding balances
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              value={sortOption}
+              onChange={(e) => setSortOption(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+            >
+              <option value="customerName:asc">Name (A–Z)</option>
+              <option value="customerName:desc">Name (Z–A)</option>
+              <option value="outstandingBalance:desc">Highest Due First</option>
+              <option value="createdAt:desc">Newest Added</option>
+            </select>
+            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyOutstanding}
+                onChange={(e) => setOnlyOutstanding(e.target.checked)}
+                className="rounded border-slate-300 text-navy-900"
+              />
+              Outstanding only
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeInactive}
+                onChange={(e) => setIncludeInactive(e.target.checked)}
+                className="rounded border-slate-300 text-navy-900"
+              />
+              Show Inactive
+            </label>
+          </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Cards */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {loading ? (
+            <div className="p-8 text-center">
+              <Loader2 className="mx-auto h-5 w-5 animate-spin text-navy-900" />
+            </div>
+          ) : customers.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">No customers found</div>
+          ) : (
+            customers.map((c) => {
+              const due = Number(c.outstandingBalance || 0);
+              return (
+                <div key={c.id} className={`p-4 space-y-2.5 ${!c.isActive ? 'bg-slate-50 opacity-75' : ''}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-navy-900">{c.customerName}</div>
+                      {c.hospitalName && <div className="text-xs text-slate-600">{c.hospitalName}</div>}
+                      {c.doctorName && <div className="text-xs text-slate-500">Dr. {c.doctorName}</div>}
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className={`text-sm font-bold ${due > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                        {formatINR(due)}
+                      </div>
+                      <div className="text-[11px] text-slate-400">Due</div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-600">
+                    <span>{c.mobileNumber || 'No phone'} • {c.state} ({c.stateCode})</span>
+                    <span>Billed: <strong>{formatINR(c.totalPurchases)}</strong></span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void openProfile(c.id)}
+                      className="min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-slate-700"
+                    >
+                      History
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEdit(c)}
+                      className="min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-navy-900"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleActive(c)}
+                      className="min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-slate-700"
+                    >
+                      {c.isActive ? 'Disable' : 'Enable'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(c)}
+                      className="min-h-[38px] rounded-lg border border-red-200 text-xs font-semibold text-red-600"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
               <tr>
@@ -388,7 +499,19 @@ export function CustomersPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleDelete(c)}
+                            onClick={() => void handleToggleActive(c)}
+                            className={`rounded-lg p-1.5 ${
+                              c.isActive
+                                ? 'text-slate-500 hover:bg-amber-50 hover:text-amber-700'
+                                : 'text-emerald-600 hover:bg-emerald-50'
+                            }`}
+                            title={c.isActive ? 'Deactivate customer' : 'Activate customer'}
+                          >
+                            <Power className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete(c)}
                             className="rounded-lg p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600"
                             title="Delete customer"
                           >
@@ -739,6 +862,18 @@ export function CustomersPage() {
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmDelete)}
+        title="Delete Customer?"
+        description={
+          confirmDelete
+            ? `Permanently delete "${confirmDelete.customerName}"? Customers with invoices or payments cannot be deleted (use Disable instead to preserve history).`
+            : ''
+        }
+        confirmLabel="Delete Customer"
+        onConfirm={() => confirmDelete && void executeDelete(confirmDelete)}
+        onCancel={() => setConfirmDelete(null)}
+      />
     </div>
   );
 }

@@ -42,8 +42,14 @@ customersRouter.get(
     const db = getDb();
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const onlyOutstanding = req.query.onlyOutstanding === 'true';
+    const includeInactive = req.query.includeInactive === 'true';
+    const sortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'customerName';
+    const sortDir = req.query.sortDir === 'desc' ? 'desc' : 'asc';
 
-    const conditions = [eq(customers.isActive, true)];
+    const conditions = [];
+    if (!includeInactive) {
+      conditions.push(eq(customers.isActive, true));
+    }
     if (onlyOutstanding) {
       conditions.push(sql`${customers.outstandingBalance} > 0`);
     }
@@ -59,6 +65,14 @@ customersRouter.get(
         )!
       );
     }
+
+    const sortCol =
+      sortBy === 'outstandingBalance'
+        ? customers.outstandingBalance
+        : sortBy === 'createdAt'
+          ? customers.createdAt
+          : customers.customerName;
+    const orderClause = sortDir === 'desc' ? desc(sortCol) : asc(sortCol);
 
     const rows = await db
       .select({
@@ -84,8 +98,8 @@ customersRouter.get(
         totalPaid: sql<string>`coalesce((select sum(p.amount) from payments p where p.customer_id = ${customers.id} and p.status = 'COMPLETED'), 0)::text`,
       })
       .from(customers)
-      .where(and(...conditions))
-      .orderBy(asc(customers.customerName));
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(orderClause);
 
     const totalOutstanding = rows.reduce((sum, c) => sum + Number(c.outstandingBalance || 0), 0);
 
@@ -239,6 +253,37 @@ customersRouter.post(
     });
 
     res.status(201).json({ customer: created });
+  })
+);
+
+customersRouter.patch(
+  '/:id/status',
+  asyncHandler(async (req, res) => {
+    const isActive = Boolean(req.body?.isActive);
+    const db = getDb();
+    const [updated] = await db
+      .update(customers)
+      .set({ isActive, updatedAt: new Date() })
+      .where(eq(customers.id, req.params.id))
+      .returning();
+
+    if (!updated) {
+      throw new AppError(404, 'Customer not found.', 'NOT_FOUND');
+    }
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: isActive ? 'CUSTOMER_ACTIVATED' : 'CUSTOMER_DEACTIVATED',
+      entityType: 'CUSTOMER',
+      entityId: updated.id,
+      details: { customerName: updated.customerName, isActive },
+      req,
+    });
+
+    res.json({
+      message: isActive ? 'Customer activated.' : 'Customer deactivated.',
+      customer: updated,
+    });
   })
 );
 
