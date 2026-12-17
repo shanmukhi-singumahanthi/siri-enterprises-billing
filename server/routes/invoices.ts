@@ -16,6 +16,7 @@ import {
 import { requireOwner } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../utils/audit.js';
+import { toCsvString } from '../utils/csv.js';
 import {
   calculateInvoiceTotals,
   formatInvoiceNumber,
@@ -325,6 +326,71 @@ invoicesRouter.get(
     }
 
     res.json({ invoices: enriched });
+  })
+);
+
+/**
+ * GET /api/invoices/export
+ * CSV export of invoice register.
+ */
+invoicesRouter.get(
+  '/export',
+  asyncHandler(async (_req, res) => {
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(invoices)
+      .orderBy(desc(invoices.invoiceDate), desc(invoices.createdAt));
+
+    const csv = toCsvString(
+      [
+        'Invoice #',
+        'Type',
+        'Date',
+        'Due Date',
+        'Buyer Name',
+        'Hospital',
+        'Doctor',
+        'GSTIN',
+        'Tax Type',
+        'Taxable (INR)',
+        'CGST (INR)',
+        'SGST (INR)',
+        'IGST (INR)',
+        'Grand Total (INR)',
+        'Paid (INR)',
+        'Balance Due (INR)',
+        'Status',
+        'Payment Status',
+      ],
+      rows.map((i) => [
+        i.invoiceNumber,
+        i.invoiceType,
+        i.invoiceDate,
+        i.dueDate || '',
+        i.buyerName,
+        i.hospitalName || '',
+        i.doctorName || '',
+        i.buyerGstin || '',
+        i.taxType,
+        i.taxableAmount,
+        i.cgstAmount,
+        i.sgstAmount,
+        i.igstAmount,
+        i.grandTotal,
+        i.paidAmount,
+        i.balanceDue,
+        i.status,
+        computeEffectivePaymentStatus(i),
+      ])
+    );
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="siri-invoices-${new Date().toISOString().slice(0, 10)}.csv"`
+    );
+    res.send(csv);
   })
 );
 
@@ -1198,5 +1264,129 @@ invoicesRouter.post(
     });
 
     res.status(201).json({ message: 'Credit Note issued successfully.', invoice: creditNote });
+  })
+);
+
+/**
+ * DELETE /api/invoices/:id
+ * Safely deletes DRAFT invoices only. Finalized/Cancelled invoices remain immutable.
+ */
+invoicesRouter.delete(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const [existing] = await db
+      .select()
+      .from(invoices)
+      .where(eq(invoices.id, req.params.id))
+      .limit(1);
+
+    if (!existing) {
+      throw new AppError(404, 'Invoice not found.', 'NOT_FOUND');
+    }
+    if (existing.status !== 'DRAFT') {
+      throw new AppError(
+        403,
+        'Only DRAFT invoices can be deleted. Finalized invoices must be cancelled or adjusted via Credit Note to preserve GST audit history.',
+        'INVOICE_IMMUTABLE'
+      );
+    }
+
+    await db.delete(invoices).where(eq(invoices.id, existing.id));
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'DRAFT_INVOICE_DELETED',
+      entityType: 'INVOICE',
+      entityId: existing.id,
+      details: { invoiceNumber: existing.invoiceNumber, buyerName: existing.buyerName },
+      req,
+    });
+
+    res.json({ message: `Draft invoice ${existing.invoiceNumber} deleted.` });
+  })
+);
+
+const updateInvoiceMetadataSchema = z.object({
+  dueDate: z.string().trim().max(20).nullable().optional(),
+  dispatchDocNumber: z.string().trim().max(80).nullable().optional(),
+  dispatchThrough: z.string().trim().max(120).nullable().optional(),
+  destination: z.string().trim().max(150).nullable().optional(),
+  termsOfDelivery: z.string().trim().max(255).nullable().optional(),
+  paymentTerms: z.string().trim().max(120).nullable().optional(),
+  notes: z.string().trim().max(2000).nullable().optional(),
+  editReason: z.string().trim().min(3, 'Please provide a brief reason for the audit log').max(300),
+});
+
+/**
+ * PATCH /api/invoices/:id/notes
+ * Audited edit of non-financial dispatch/notes metadata without altering GST totals.
+ */
+invoicesRouter.patch(
+  '/:id/notes',
+  asyncHandler(async (req, res) => {
+    const data = updateInvoiceMetadataSchema.parse(req.body);
+    const db = getDb();
+
+    const [existing] = await db
+      .select()
+      .from(invoices)
+      .where(eq(invoices.id, req.params.id))
+      .limit(1);
+
+    if (!existing) {
+      throw new AppError(404, 'Invoice not found.', 'NOT_FOUND');
+    }
+    if (existing.status === 'CANCELLED') {
+      throw new AppError(400, 'Cancelled invoices cannot be edited.', 'INVOICE_CANCELLED');
+    }
+
+    const [updated] = await db
+      .update(invoices)
+      .set({
+        dueDate: data.dueDate === '' ? null : (data.dueDate ?? existing.dueDate),
+        dispatchDocNumber: data.dispatchDocNumber ?? existing.dispatchDocNumber,
+        dispatchThrough: data.dispatchThrough ?? existing.dispatchThrough,
+        destination: data.destination ?? existing.destination,
+        termsOfDelivery: data.termsOfDelivery ?? existing.termsOfDelivery,
+        paymentTerms: data.paymentTerms ?? existing.paymentTerms,
+        notes: data.notes ?? existing.notes,
+        updatedAt: new Date(),
+      })
+      .where(eq(invoices.id, existing.id))
+      .returning();
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'INVOICE_METADATA_UPDATED',
+      entityType: 'INVOICE',
+      entityId: updated.id,
+      details: {
+        invoiceNumber: updated.invoiceNumber,
+        editReason: data.editReason,
+        before: {
+          dueDate: existing.dueDate,
+          dispatchDocNumber: existing.dispatchDocNumber,
+          dispatchThrough: existing.dispatchThrough,
+          destination: existing.destination,
+          paymentTerms: existing.paymentTerms,
+          notes: existing.notes,
+        },
+        after: {
+          dueDate: updated.dueDate,
+          dispatchDocNumber: updated.dispatchDocNumber,
+          dispatchThrough: updated.dispatchThrough,
+          destination: updated.destination,
+          paymentTerms: updated.paymentTerms,
+          notes: updated.notes,
+        },
+      },
+      req,
+    });
+
+    res.json({
+      message: 'Invoice dispatch & notes updated (tax figures preserved, audit logged).',
+      invoice: updated,
+    });
   })
 );

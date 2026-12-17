@@ -140,6 +140,17 @@ export function InvoiceDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [notesModalOpen, setNotesModalOpen] = useState(false);
+  const [metaForm, setMetaForm] = useState({
+    dueDate: '',
+    dispatchDocNumber: '',
+    dispatchThrough: '',
+    destination: '',
+    termsOfDelivery: '',
+    paymentTerms: '',
+    notes: '',
+    editReason: '',
+  });
 
   async function loadInvoice() {
     if (!id) return;
@@ -158,6 +169,41 @@ export function InvoiceDetailPage() {
   useEffect(() => {
     void loadInvoice();
   }, [id]);
+
+  function openNotesModal() {
+    if (!data) return;
+    const inv = data.invoice;
+    setMetaForm({
+      dueDate: inv.dueDate ? inv.dueDate.slice(0, 10) : '',
+      dispatchDocNumber: inv.dispatchDocNumber || '',
+      dispatchThrough: inv.dispatchThrough || '',
+      destination: inv.destination || '',
+      termsOfDelivery: inv.termsOfDelivery || '',
+      paymentTerms: inv.paymentTerms || '',
+      notes: inv.notes || '',
+      editReason: '',
+    });
+    setNotesModalOpen(true);
+  }
+
+  async function handleSaveMetadata(e: React.FormEvent) {
+    e.preventDefault();
+    if (!id) return;
+    setActionBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/invoices/${id}/notes`, {
+        method: 'PATCH',
+        body: JSON.stringify(metaForm),
+      });
+      setNotesModalOpen(false);
+      await loadInvoice();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update invoice notes/dispatch.');
+    } finally {
+      setActionBusy(false);
+    }
+  }
 
   async function handleFinalize() {
     if (!id || !confirm('Finalize this GST invoice and deduct inventory stock?')) return;
@@ -381,6 +427,17 @@ export function InvoiceDetailPage() {
             Duplicate
           </button>
 
+          {invoice.status !== 'CANCELLED' && (
+            <button
+              type="button"
+              onClick={openNotesModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              Edit Notes / Dispatch
+            </button>
+          )}
+
           {invoice.status === 'DRAFT' && (
             <>
               <Link
@@ -434,8 +491,9 @@ export function InvoiceDetailPage() {
         </div>
       )}
 
-      {/* A4 Indian GST Tax Invoice Printable Sheet */}
-      <div className="invoice-sheet rounded-xl border border-slate-300 bg-white p-6 shadow-sm text-[11px] leading-snug text-slate-900">
+      {/* A4 Indian GST Tax Invoice Printable Sheet (responsive horizontal scroll on phones, full A4 on print) */}
+      <div className="overflow-x-auto pb-2 print:overflow-visible print:pb-0">
+      <div className="invoice-sheet min-w-[720px] print:min-w-0 rounded-xl border border-slate-300 bg-white p-6 shadow-sm text-[11px] leading-snug text-slate-900">
         {/* Title Row */}
         <div className="mb-2 flex items-center justify-between">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
@@ -840,6 +898,7 @@ export function InvoiceDetailPage() {
           )
         </p>
       </div>
+      </div>
 
       {/* Payment Allocations (screen-only reference) */}
       {payments.length > 0 && (
@@ -859,6 +918,107 @@ export function InvoiceDetailPage() {
                 </span>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+      {/* Audited Notes / Dispatch Metadata Modal */}
+      {notesModalOpen && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <h2 className="text-lg font-bold text-navy-900">
+              Edit Dispatch &amp; Notes ({invoice.invoiceNumber})
+            </h2>
+            <p className="text-xs text-slate-500">
+              GST amounts, line items, and invoice totals remain locked for tax compliance. All changes here are saved to the audit log.
+            </p>
+            <form onSubmit={handleSaveMetadata} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Due Date</label>
+                  <input
+                    type="date"
+                    value={metaForm.dueDate}
+                    onChange={(e) => setMetaForm({ ...metaForm, dueDate: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Payment Terms</label>
+                  <input
+                    type="text"
+                    value={metaForm.paymentTerms}
+                    onChange={(e) => setMetaForm({ ...metaForm, paymentTerms: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Dispatch Doc #</label>
+                  <input
+                    type="text"
+                    value={metaForm.dispatchDocNumber}
+                    onChange={(e) => setMetaForm({ ...metaForm, dispatchDocNumber: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Dispatched Through</label>
+                  <input
+                    type="text"
+                    value={metaForm.dispatchThrough}
+                    onChange={(e) => setMetaForm({ ...metaForm, dispatchThrough: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Destination</label>
+                  <input
+                    type="text"
+                    value={metaForm.destination}
+                    onChange={(e) => setMetaForm({ ...metaForm, destination: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Invoice Notes</label>
+                <textarea
+                  rows={2}
+                  value={metaForm.notes}
+                  onChange={(e) => setMetaForm({ ...metaForm, notes: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Audit Reason *
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={metaForm.editReason}
+                  onChange={(e) => setMetaForm({ ...metaForm, editReason: e.target.value })}
+                  placeholder="e.g., Added courier LR number & hospital dispatch note"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setNotesModalOpen(false)}
+                  className="min-h-[42px] rounded-lg border border-slate-300 px-4 py-2 text-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={actionBusy}
+                  className="min-h-[42px] rounded-lg bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-50"
+                >
+                  {actionBusy ? 'Saving...' : 'Save Audited Update'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

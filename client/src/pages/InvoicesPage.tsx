@@ -6,12 +6,15 @@ import {
   Eye,
   Pencil,
   Copy,
+  Download,
+  Trash2,
   FileText,
   Loader2,
   AlertCircle,
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
-import { formatDateIN, formatINR } from '@/lib/format';
+import { downloadUrl, formatDateIN, formatINR } from '@/lib/format';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 
 interface InvoiceListRow {
   id: string;
@@ -39,6 +42,7 @@ export function InvoicesPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [paymentFilter, setPaymentFilter] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<InvoiceListRow | null>(null);
 
   async function fetchInvoices() {
     setLoading(true);
@@ -74,6 +78,18 @@ export function InvoicesPage() {
     }
   }
 
+  async function executeDeleteDraft(inv: InvoiceListRow) {
+    setError(null);
+    try {
+      await apiRequest(`/api/invoices/${inv.id}`, { method: 'DELETE' });
+      setConfirmDelete(null);
+      await fetchInvoices();
+    } catch (err) {
+      setConfirmDelete(null);
+      setError(err instanceof Error ? err.message : 'Unable to delete draft invoice.');
+    }
+  }
+
   function paymentBadge(status: string) {
     const styles: Record<string, string> = {
       PAID: 'bg-emerald-50 text-emerald-700',
@@ -101,13 +117,23 @@ export function InvoicesPage() {
             View, print A4 GST PDFs, duplicate, manage drafts, and monitor payment status.
           </p>
         </div>
-        <Link
-          to="/billing/new"
-          className="inline-flex items-center gap-2 rounded-lg bg-navy-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-navy-800"
-        >
-          <Plus className="h-4 w-4" />
-          New GST Bill
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => downloadUrl('/api/invoices/export', 'siri-invoices.csv')}
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="h-4 w-4" />
+            Export CSV
+          </button>
+          <Link
+            to="/billing/new"
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800"
+          >
+            <Plus className="h-4 w-4" />
+            New GST Bill
+          </Link>
+        </div>
       </div>
 
       {error && (
@@ -151,7 +177,75 @@ export function InvoicesPage() {
           </select>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Invoice Cards */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {loading ? (
+            <div className="p-8 text-center">
+              <Loader2 className="mx-auto h-5 w-5 animate-spin text-navy-900" />
+            </div>
+          ) : invoices.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500">No invoices found</div>
+          ) : (
+            invoices.map((inv) => (
+              <div key={inv.id} className="p-4 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <Link
+                      to={`/invoices/${inv.id}`}
+                      className="font-mono text-sm font-bold text-navy-900 hover:underline"
+                    >
+                      {inv.invoiceNumber}
+                    </Link>
+                    <div className="text-sm font-medium text-slate-900">{inv.buyerName}</div>
+                    <div className="text-xs text-slate-500">
+                      {formatDateIN(inv.invoiceDate)}
+                      {inv.hospitalName ? ` • ${inv.hospitalName}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-sm font-bold text-slate-900">{formatINR(inv.grandTotal)}</div>
+                    <div className="text-xs font-semibold text-red-700">
+                      Due: {inv.status === 'CANCELLED' ? '₹0.00' : formatINR(inv.balanceDue)}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-navy-100 px-2 py-0.5 text-[10px] font-semibold text-navy-900">
+                    {inv.status}
+                  </span>
+                  {inv.status !== 'CANCELLED' && paymentBadge(inv.effectivePaymentStatus)}
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  <Link
+                    to={`/invoices/${inv.id}`}
+                    className="flex-1 min-h-[38px] inline-flex items-center justify-center rounded-lg bg-navy-900 text-xs font-semibold text-white"
+                  >
+                    View / PDF
+                  </Link>
+                  {inv.status === 'DRAFT' && (
+                    <>
+                      <Link
+                        to={`/billing/edit/${inv.id}`}
+                        className="flex-1 min-h-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 text-xs font-semibold text-navy-900"
+                      >
+                        Edit Draft
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(inv)}
+                        className="min-h-[38px] px-3 rounded-lg border border-red-200 text-xs font-semibold text-red-600"
+                      >
+                        Delete
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
               <tr>
@@ -241,13 +335,23 @@ export function InvoicesPage() {
                           <Eye className="h-4 w-4" />
                         </Link>
                         {inv.status === 'DRAFT' && (
-                          <Link
-                            to={`/billing/edit/${inv.id}`}
-                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-navy-900"
-                            title="Edit Draft"
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </Link>
+                          <>
+                            <Link
+                              to={`/billing/edit/${inv.id}`}
+                              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-navy-900"
+                              title="Edit Draft"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete(inv)}
+                              className="rounded-lg p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-600"
+                              title="Delete Draft"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
@@ -266,6 +370,18 @@ export function InvoicesPage() {
           </table>
         </div>
       </div>
+      <ConfirmDialog
+        open={Boolean(confirmDelete)}
+        title="Delete Draft Invoice?"
+        description={
+          confirmDelete
+            ? `Permanently delete draft invoice ${confirmDelete.invoiceNumber} for ${confirmDelete.buyerName}? No stock was deducted for this draft.`
+            : ''
+        }
+        confirmLabel="Delete Draft"
+        onConfirm={() => confirmDelete && void executeDeleteDraft(confirmDelete)}
+        onCancel={() => setConfirmDelete(null)}
+      />
     </div>
   );
 }
