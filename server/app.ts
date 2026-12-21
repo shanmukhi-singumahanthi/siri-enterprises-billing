@@ -16,6 +16,7 @@ import { paymentsRouter } from './routes/payments.js';
 import { reportsRouter } from './routes/reports.js';
 import { dashboardRouter } from './routes/dashboard.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { invalidateServerCache } from './utils/cache.js';
 
 export function createApp() {
   const app = express();
@@ -39,6 +40,18 @@ export function createApp() {
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
   app.use(cookieParser());
+
+  // Automatically invalidate read caches whenever any mutating business request completes
+  app.use('/api', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      res.on('finish', () => {
+        if (res.statusCode < 400) {
+          invalidateServerCache();
+        }
+      });
+    }
+    next();
+  });
 
   // Public system & auth endpoints
   app.use('/api/health', healthRouter);

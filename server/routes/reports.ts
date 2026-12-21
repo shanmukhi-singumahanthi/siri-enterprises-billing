@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { and, desc, eq, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, ilike, lte, or, sql } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import {
   customers,
@@ -1122,31 +1122,160 @@ reportsRouter.delete('/expenses/:id', async (req, res, next) => {
 });
 
 // ============================================================================
-// GET /api/reports/inventory-valuation?format=csv
+// GET /api/reports/inventory-valuation?page=1&limit=50&search=&stockStatus=&format=csv
+// SQL-aggregated full valuation + paginated UI rows (prevents 4MB+ payload on 9,556 SKUs)
 // ============================================================================
 reportsRouter.get('/inventory-valuation', async (req, res, next) => {
   try {
     const db = getDb();
-    const rows = await db
-      .select({
-        id: products.id,
-        name: products.name,
-        partNumber: products.partNumber,
-        material: products.material,
-        productSize: products.productSize,
-        hsnSacCode: products.hsnSacCode,
-        categoryName: productCategories.name,
-        unit: products.unit,
-        currentStock: products.currentStock,
-        minimumStockLevel: products.minimumStockLevel,
-        purchasePrice: products.purchasePrice,
-        sellingPrice: products.sellingPrice,
-        gstRate: products.gstRate,
-      })
-      .from(products)
-      .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
-      .where(eq(products.isActive, true))
-      .orderBy(products.name);
+    const isCsv = req.query.format === 'csv';
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const stockStatusFilter =
+      typeof req.query.stockStatus === 'string' ? req.query.stockStatus.trim() : '';
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 50));
+    const offset = (page - 1) * limit;
+
+    const conditions = [eq(products.isActive, true)];
+    if (search) {
+      const pattern = `%${search}%`;
+      conditions.push(
+        or(
+          ilike(products.name, pattern),
+          ilike(products.partNumber, pattern),
+          ilike(products.hsnSacCode, pattern)
+        )!
+      );
+    }
+    if (stockStatusFilter === 'out') {
+      conditions.push(lte(products.currentStock, 0));
+    } else if (stockStatusFilter === 'low') {
+      conditions.push(
+        and(
+          gt(products.currentStock, 0),
+          sql`${products.currentStock} <= ${products.minimumStockLevel}`
+        )!
+      );
+    } else if (stockStatusFilter === 'in_stock') {
+      conditions.push(sql`${products.currentStock} > ${products.minimumStockLevel}`);
+    }
+
+    const whereClause = and(...conditions);
+
+    if (isCsv) {
+      const rows = await db
+        .select({
+          name: products.name,
+          partNumber: products.partNumber,
+          material: products.material,
+          productSize: products.productSize,
+          hsnSacCode: products.hsnSacCode,
+          categoryName: productCategories.name,
+          unit: products.unit,
+          currentStock: products.currentStock,
+          minimumStockLevel: products.minimumStockLevel,
+          purchasePrice: products.purchasePrice,
+          sellingPrice: products.sellingPrice,
+        })
+        .from(products)
+        .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
+        .where(whereClause)
+        .orderBy(products.name);
+
+      const csv = buildCsv(
+        [
+          'Product Name',
+          'Part Number',
+          'Category',
+          'Material',
+          'Size',
+          'HSN/SAC',
+          'Current Stock',
+          'Min Stock',
+          'Unit',
+          'Purchase Price (INR)',
+          'Selling Price (INR)',
+          'Cost Valuation (INR)',
+          'Selling Valuation (INR)',
+          'Status',
+        ],
+        rows.map((p) => {
+          const costValue = round2(p.currentStock * Number(p.purchasePrice));
+          const sellingValue = round2(p.currentStock * Number(p.sellingPrice));
+          const st =
+            p.currentStock <= 0
+              ? 'OUT_OF_STOCK'
+              : p.currentStock <= p.minimumStockLevel
+                ? 'LOW_STOCK'
+                : 'IN_STOCK';
+          return [
+            p.name,
+            p.partNumber ?? '',
+            p.categoryName ?? 'Uncategorized',
+            p.material ?? '',
+            p.productSize ?? '',
+            p.hsnSacCode,
+            p.currentStock,
+            p.minimumStockLevel,
+            p.unit,
+            p.purchasePrice,
+            p.sellingPrice,
+            costValue.toFixed(2),
+            sellingValue.toFixed(2),
+            st,
+          ];
+        })
+      );
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="SIRI-Inventory-Valuation-${new Date().toISOString().slice(0, 10)}.csv"`
+      );
+      res.send(csv);
+      return;
+    }
+
+    const [summaryRows, rows] = await Promise.all([
+      db
+        .select({
+          totalProducts: sql<number>`count(*)::int`,
+          totalUnits: sql<number>`coalesce(sum(${products.currentStock}), 0)::int`,
+          totalCostValue: sql<string>`coalesce(sum(${products.currentStock} * ${products.purchasePrice}), 0)::numeric(14,2)::text`,
+          totalSellingValue: sql<string>`coalesce(sum(${products.currentStock} * ${products.sellingPrice}), 0)::numeric(14,2)::text`,
+          lowStockCount: sql<number>`count(*) filter (where ${products.currentStock} > 0 and ${products.currentStock} <= ${products.minimumStockLevel})::int`,
+          outOfStockCount: sql<number>`count(*) filter (where ${products.currentStock} <= 0)::int`,
+        })
+        .from(products)
+        .where(whereClause),
+
+      db
+        .select({
+          id: products.id,
+          name: products.name,
+          partNumber: products.partNumber,
+          material: products.material,
+          productSize: products.productSize,
+          hsnSacCode: products.hsnSacCode,
+          categoryName: productCategories.name,
+          unit: products.unit,
+          currentStock: products.currentStock,
+          minimumStockLevel: products.minimumStockLevel,
+          purchasePrice: products.purchasePrice,
+          sellingPrice: products.sellingPrice,
+          gstRate: products.gstRate,
+        })
+        .from(products)
+        .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
+        .where(whereClause)
+        .orderBy(desc(products.currentStock), products.name)
+        .limit(limit)
+        .offset(offset),
+    ]);
+
+    const agg = summaryRows[0];
+    const totalCostValue = round2(Number(agg?.totalCostValue ?? 0));
+    const totalSellingValue = round2(Number(agg?.totalSellingValue ?? 0));
+    const total = agg?.totalProducts ?? 0;
 
     const items = rows.map((p) => {
       const costValue = round2(p.currentStock * Number(p.purchasePrice));
@@ -1168,72 +1297,24 @@ reportsRouter.get('/inventory-valuation', async (req, res, next) => {
       };
     });
 
-    const summary = items.reduce(
-      (acc, i) => ({
-        totalProducts: acc.totalProducts + 1,
-        totalUnits: acc.totalUnits + i.currentStock,
-        totalCostValue: round2(acc.totalCostValue + i.costValue),
-        totalSellingValue: round2(acc.totalSellingValue + i.sellingValue),
-        totalPotentialMargin: round2(acc.totalPotentialMargin + i.potentialMargin),
-        lowStockCount: acc.lowStockCount + (i.stockStatus === 'LOW_STOCK' ? 1 : 0),
-        outOfStockCount: acc.outOfStockCount + (i.stockStatus === 'OUT_OF_STOCK' ? 1 : 0),
-      }),
-      {
-        totalProducts: 0,
-        totalUnits: 0,
-        totalCostValue: 0,
-        totalSellingValue: 0,
-        totalPotentialMargin: 0,
-        lowStockCount: 0,
-        outOfStockCount: 0,
-      }
-    );
-
-    if (req.query.format === 'csv') {
-      const csv = buildCsv(
-        [
-          'Product Name',
-          'Part Number',
-          'Category',
-          'Material',
-          'Size',
-          'HSN/SAC',
-          'Current Stock',
-          'Min Stock',
-          'Unit',
-          'Purchase Price (INR)',
-          'Selling Price (INR)',
-          'Cost Valuation (INR)',
-          'Selling Valuation (INR)',
-          'Status',
-        ],
-        items.map((i) => [
-          i.name,
-          i.partNumber ?? '',
-          i.categoryName,
-          i.material ?? '',
-          i.productSize ?? '',
-          i.hsnSacCode,
-          i.currentStock,
-          i.minimumStockLevel,
-          i.unit,
-          i.purchasePrice,
-          i.sellingPrice,
-          i.costValue.toFixed(2),
-          i.sellingValue.toFixed(2),
-          i.stockStatus,
-        ])
-      );
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="SIRI-Inventory-Valuation-${new Date().toISOString().slice(0, 10)}.csv"`
-      );
-      res.send(csv);
-      return;
-    }
-
-    res.json({ items, summary });
+    res.json({
+      items,
+      summary: {
+        totalProducts: total,
+        totalUnits: agg?.totalUnits ?? 0,
+        totalCostValue,
+        totalSellingValue,
+        totalPotentialMargin: round2(totalSellingValue - totalCostValue),
+        lowStockCount: agg?.lowStockCount ?? 0,
+        outOfStockCount: agg?.outOfStockCount ?? 0,
+      },
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    });
   } catch (err) {
     next(err);
   }

@@ -22,6 +22,7 @@ interface CacheEntry {
 }
 
 const getCache = new Map<string, CacheEntry>();
+const inFlightGets = new Map<string, Promise<unknown>>();
 
 export function invalidateApiCache(prefix?: string) {
   if (!prefix) {
@@ -35,10 +36,7 @@ export function invalidateApiCache(prefix?: string) {
   }
 }
 
-export async function apiRequest<T>(
-  url: string,
-  options: RequestInit = {}
-): Promise<T> {
+async function executeFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
   const headers = new Headers(options.headers);
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
@@ -89,6 +87,27 @@ export async function apiRequest<T>(
   }
 
   return payload as T;
+}
+
+export async function apiRequest<T>(
+  url: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  // Deduplicate simultaneous identical GET requests (prevents StrictMode / multi-widget duplicate calls)
+  if (method === 'GET' && !options.signal) {
+    const existing = inFlightGets.get(url);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+    const promise = executeFetch<T>(url, options).finally(() => {
+      inFlightGets.delete(url);
+    });
+    inFlightGets.set(url, promise);
+    return promise;
+  }
+
+  return executeFetch<T>(url, options);
 }
 
 export const api = {

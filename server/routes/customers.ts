@@ -73,42 +73,94 @@ customersRouter.get(
           ? customers.createdAt
           : customers.customerName;
     const orderClause = sortDir === 'desc' ? desc(sortCol) : asc(sortCol);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(500, Math.max(10, Number(req.query.limit) || 200));
+    const offset = (page - 1) * limit;
+    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-    const rows = await db
+    // Single grouped subqueries avoid N+1 correlated subquery scans on large customer lists
+    const invoiceStats = db
       .select({
-        id: customers.id,
-        customerName: customers.customerName,
-        hospitalName: customers.hospitalName,
-        doctorName: customers.doctorName,
-        contactPerson: customers.contactPerson,
-        mobileNumber: customers.mobileNumber,
-        email: customers.email,
-        billingAddress: customers.billingAddress,
-        shippingAddress: customers.shippingAddress,
-        gstin: customers.gstin,
-        state: customers.state,
-        stateCode: customers.stateCode,
-        openingBalance: customers.openingBalance,
-        outstandingBalance: customers.outstandingBalance,
-        notes: customers.notes,
-        isActive: customers.isActive,
-        createdAt: customers.createdAt,
-        invoiceCount: sql<number>`coalesce((select count(*)::int from invoices i where i.customer_id = ${customers.id} and i.status = 'FINALIZED'), 0)`,
-        totalPurchases: sql<string>`coalesce((select sum(i.grand_total) from invoices i where i.customer_id = ${customers.id} and i.status = 'FINALIZED'), 0)::text`,
-        totalPaid: sql<string>`coalesce((select sum(p.amount) from payments p where p.customer_id = ${customers.id} and p.status = 'COMPLETED'), 0)::text`,
+        customerId: invoices.customerId,
+        invoiceCount: sql<number>`count(*)::int`.as('invoice_count'),
+        totalPurchases: sql<string>`coalesce(sum(${invoices.grandTotal}), 0)::numeric(14,2)::text`.as(
+          'total_purchases'
+        ),
       })
-      .from(customers)
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(orderClause);
+      .from(invoices)
+      .where(eq(invoices.status, 'FINALIZED'))
+      .groupBy(invoices.customerId)
+      .as('inv_stats');
 
-    const totalOutstanding = rows.reduce((sum, c) => sum + Number(c.outstandingBalance || 0), 0);
+    const paymentStats = db
+      .select({
+        customerId: payments.customerId,
+        totalPaid: sql<string>`coalesce(sum(${payments.amount}), 0)::numeric(14,2)::text`.as(
+          'total_paid'
+        ),
+      })
+      .from(payments)
+      .where(eq(payments.status, 'COMPLETED'))
+      .groupBy(payments.customerId)
+      .as('pay_stats');
+
+    const [rows, summaryRows] = await Promise.all([
+      db
+        .select({
+          id: customers.id,
+          customerName: customers.customerName,
+          hospitalName: customers.hospitalName,
+          doctorName: customers.doctorName,
+          contactPerson: customers.contactPerson,
+          mobileNumber: customers.mobileNumber,
+          email: customers.email,
+          billingAddress: customers.billingAddress,
+          shippingAddress: customers.shippingAddress,
+          gstin: customers.gstin,
+          state: customers.state,
+          stateCode: customers.stateCode,
+          openingBalance: customers.openingBalance,
+          outstandingBalance: customers.outstandingBalance,
+          notes: customers.notes,
+          isActive: customers.isActive,
+          createdAt: customers.createdAt,
+          invoiceCount: sql<number>`coalesce(${invoiceStats.invoiceCount}, 0)::int`,
+          totalPurchases: sql<string>`coalesce(${invoiceStats.totalPurchases}, '0.00')`,
+          totalPaid: sql<string>`coalesce(${paymentStats.totalPaid}, '0.00')`,
+        })
+        .from(customers)
+        .leftJoin(invoiceStats, eq(customers.id, invoiceStats.customerId))
+        .leftJoin(paymentStats, eq(customers.id, paymentStats.customerId))
+        .where(whereClause)
+        .orderBy(orderClause)
+        .limit(limit)
+        .offset(offset),
+
+      db
+        .select({
+          totalCustomers: sql<number>`count(*)::int`,
+          customersWithDue: sql<number>`count(*) filter (where ${customers.outstandingBalance} > 0)::int`,
+          totalOutstanding: sql<string>`coalesce(sum(${customers.outstandingBalance}), 0)::numeric(14,2)::text`,
+        })
+        .from(customers)
+        .where(whereClause),
+    ]);
+
+    const agg = summaryRows[0];
+    const total = agg?.totalCustomers ?? 0;
 
     res.json({
       customers: rows,
       summary: {
-        totalCustomers: rows.length,
-        customersWithDue: rows.filter((c) => Number(c.outstandingBalance) > 0).length,
-        totalOutstanding: totalOutstanding.toFixed(2),
+        totalCustomers: total,
+        customersWithDue: agg?.customersWithDue ?? 0,
+        totalOutstanding: agg?.totalOutstanding ?? '0.00',
+      },
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     });
   })

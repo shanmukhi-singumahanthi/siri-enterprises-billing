@@ -114,7 +114,12 @@ paymentsRouter.get('/', async (req, res, next) => {
         )
       : rows;
 
-    const paymentIds = filtered.map((r) => r.id);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+    const total = filtered.length;
+    const pageSlice = filtered.slice((page - 1) * limit, page * limit);
+
+    const paymentIds = pageSlice.map((r) => r.id);
     const allocMap = new Map<
       string,
       Array<{ invoiceId: string; invoiceNumber: string; allocatedAmount: string }>
@@ -143,12 +148,12 @@ paymentsRouter.get('/', async (req, res, next) => {
       }
     }
 
-    const items = filtered.map((r) => ({
+    const items = pageSlice.map((r) => ({
       ...r,
       allocations: allocMap.get(r.id) ?? [],
     }));
 
-    const completed = items.filter((p) => p.status === 'COMPLETED');
+    const completed = filtered.filter((p) => p.status === 'COMPLETED');
     const totalCollected = round2(completed.reduce((sum, p) => sum + Number(p.amount), 0));
     const totalUnallocated = round2(
       completed.reduce((sum, p) => sum + Number(p.unallocatedAmount), 0)
@@ -160,6 +165,12 @@ paymentsRouter.get('/', async (req, res, next) => {
         count: completed.length,
         totalCollected,
         totalUnallocated,
+      },
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
       },
     });
   } catch (err) {

@@ -14,6 +14,7 @@ import {
 import { requireOwner } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../utils/audit.js';
+import { getServerCache, setServerCache } from '../utils/cache.js';
 import { parseOrthoProductCsv, toCsvString } from '../utils/csv.js';
 
 export const productsRouter = Router();
@@ -79,6 +80,7 @@ productsRouter.get(
     const material = typeof req.query.material === 'string' ? req.query.material.trim() : '';
     const stockStatus = typeof req.query.stockStatus === 'string' ? req.query.stockStatus.trim() : '';
     const includeInactive = req.query.includeInactive === 'true';
+    const compact = req.query.compact === 'true';
     const sortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'name';
     const sortDir = req.query.sortDir === 'desc' ? 'desc' : 'asc';
     const page = Math.max(1, Number(req.query.page) || 1);
@@ -118,77 +120,91 @@ productsRouter.get(
     }
 
     if (search) {
-      // Also match products that have a matching batchNumber in product_batches
-      const batchMatches = await db
-        .select({ productId: productBatches.productId })
-        .from(productBatches)
-        .where(ilike(productBatches.batchNumber, `%${search}%`))
-        .limit(100);
-
-      const batchProductIds = batchMatches.map((b) => b.productId);
+      // Single-roundtrip search leveraging pg_trgm GIN indexes + inline EXISTS for batchNumber
       const searchPattern = `%${search}%`;
-      const textOr = [
-        ilike(products.name, searchPattern),
-        ilike(products.partNumber, searchPattern),
-        ilike(products.hsnSacCode, searchPattern),
-        ilike(products.productSize, searchPattern),
-      ];
-      if (batchProductIds.length > 0) {
-        textOr.push(inArray(products.id, batchProductIds));
-      }
-      conditions.push(or(...textOr));
+      conditions.push(
+        or(
+          ilike(products.name, searchPattern),
+          ilike(products.partNumber, searchPattern),
+          ilike(products.hsnSacCode, searchPattern),
+          ilike(products.productSize, searchPattern),
+          sql`EXISTS (SELECT 1 FROM product_batches pb WHERE pb.product_id = ${products.id} AND pb.batch_number ILIKE ${searchPattern})`
+        )
+      );
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
+    const cachedSummary = getServerCache<{
+      totalActive: number;
+      outOfStock: number;
+      lowStock: number;
+      totalUnits: number;
+    }>('products:summary');
+
+    const rowsPromise = db
+      .select({
+        id: products.id,
+        name: products.name,
+        categoryId: products.categoryId,
+        categoryName: productCategories.name,
+        description: products.description,
+        hsnSacCode: products.hsnSacCode,
+        partNumber: products.partNumber,
+        productSize: products.productSize,
+        diameter: products.diameter,
+        length: products.length,
+        material: products.material,
+        unit: products.unit,
+        purchasePrice: products.purchasePrice,
+        sellingPrice: products.sellingPrice,
+        gstRate: products.gstRate,
+        openingStock: products.openingStock,
+        currentStock: products.currentStock,
+        minimumStockLevel: products.minimumStockLevel,
+        defaultSupplierId: products.defaultSupplierId,
+        supplierName: suppliers.name,
+        isActive: products.isActive,
+        createdAt: products.createdAt,
+        updatedAt: products.updatedAt,
+      })
+      .from(products)
+      .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
+      .leftJoin(suppliers, eq(products.defaultSupplierId, suppliers.id))
+      .where(whereClause)
+      .orderBy(primaryOrder, asc(products.partNumber))
+      .limit(limit)
+      .offset(offset);
+
+    const countPromise = compact
+      ? Promise.resolve([{ total: 0 }])
+      : db
+          .select({ total: sql<number>`count(*)::int` })
+          .from(products)
+          .where(whereClause);
+
+    const summaryPromise =
+      compact || cachedSummary
+        ? Promise.resolve(cachedSummary ? [cachedSummary] : [])
+        : db
+            .select({
+              totalActive: sql<number>`count(*)::int`,
+              outOfStock: sql<number>`count(*) filter (where ${products.currentStock} <= 0)::int`,
+              lowStock: sql<number>`count(*) filter (where ${products.currentStock} > 0 and ${products.currentStock} <= ${products.minimumStockLevel})::int`,
+              totalUnits: sql<number>`coalesce(sum(${products.currentStock}), 0)::int`,
+            })
+            .from(products)
+            .where(eq(products.isActive, true));
+
     const [rows, countResult, summaryResult] = await Promise.all([
-      db
-        .select({
-          id: products.id,
-          name: products.name,
-          categoryId: products.categoryId,
-          categoryName: productCategories.name,
-          description: products.description,
-          hsnSacCode: products.hsnSacCode,
-          partNumber: products.partNumber,
-          productSize: products.productSize,
-          diameter: products.diameter,
-          length: products.length,
-          material: products.material,
-          unit: products.unit,
-          purchasePrice: products.purchasePrice,
-          sellingPrice: products.sellingPrice,
-          gstRate: products.gstRate,
-          openingStock: products.openingStock,
-          currentStock: products.currentStock,
-          minimumStockLevel: products.minimumStockLevel,
-          defaultSupplierId: products.defaultSupplierId,
-          supplierName: suppliers.name,
-          isActive: products.isActive,
-          createdAt: products.createdAt,
-          updatedAt: products.updatedAt,
-        })
-        .from(products)
-        .leftJoin(productCategories, eq(products.categoryId, productCategories.id))
-        .leftJoin(suppliers, eq(products.defaultSupplierId, suppliers.id))
-        .where(whereClause)
-        .orderBy(primaryOrder, asc(products.partNumber))
-        .limit(limit)
-        .offset(offset),
-      db
-        .select({ total: sql<number>`count(*)::int` })
-        .from(products)
-        .where(whereClause),
-      db
-        .select({
-          totalActive: sql<number>`count(*)::int`,
-          outOfStock: sql<number>`count(*) filter (where ${products.currentStock} <= 0)::int`,
-          lowStock: sql<number>`count(*) filter (where ${products.currentStock} > 0 and ${products.currentStock} <= ${products.minimumStockLevel})::int`,
-          totalUnits: sql<number>`coalesce(sum(${products.currentStock}), 0)::int`,
-        })
-        .from(products)
-        .where(eq(products.isActive, true)),
+      rowsPromise,
+      countPromise,
+      summaryPromise,
     ]);
+
+    if (!compact && !cachedSummary && summaryResult[0]) {
+      setServerCache('products:summary', summaryResult[0], 20_000);
+    }
 
     // Fetch batches for the current page of products
     const productIds = rows.map((r) => r.id);

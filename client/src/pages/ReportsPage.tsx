@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { downloadUrl, formatDateIN, formatINR } from '@/lib/format';
+import { useDebounce } from '@/hooks/useDebounce';
 
 type ReportTab =
   | 'sales'
@@ -54,6 +55,10 @@ export function ReportsPage() {
   const [paymentData, setPaymentData] = useState<any>(null);
   const [profitData, setProfitData] = useState<any>(null);
   const [inventoryData, setInventoryData] = useState<any>(null);
+  const [invPage, setInvPage] = useState(1);
+  const [invSearch, setInvSearch] = useState('');
+  const debouncedInvSearch = useDebounce(invSearch, 250);
+  const [invStockFilter, setInvStockFilter] = useState('');
 
   // Add Expense form inside Profit tab
   const [expDate, setExpDate] = useState(new Date().toISOString().slice(0, 10));
@@ -83,14 +88,17 @@ export function ReportsPage() {
       } else if (tab === 'profit') {
         setProfitData(await api.get(`/api/reports/profit?${qs}`));
       } else if (tab === 'inventory') {
-        setInventoryData(await api.get('/api/reports/inventory-valuation'));
+        const invQs = new URLSearchParams({ page: String(invPage), limit: '50' });
+        if (debouncedInvSearch.trim()) invQs.set('search', debouncedInvSearch.trim());
+        if (invStockFilter) invQs.set('stockStatus', invStockFilter);
+        setInventoryData(await api.get(`/api/reports/inventory-valuation?${invQs.toString()}`));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load report.');
     } finally {
       setLoading(false);
     }
-  }, [tab, fromDate, toDate, groupBy]);
+  }, [tab, fromDate, toDate, groupBy, invPage, debouncedInvSearch, invStockFilter]);
 
   useEffect(() => {
     void loadReport();
@@ -915,7 +923,58 @@ export function ReportsPage() {
                 />
               </div>
 
-              <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto shadow-xs">
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={invSearch}
+                      onChange={(e) => {
+                        setInvSearch(e.target.value);
+                        setInvPage(1);
+                      }}
+                      placeholder="Search product, part #, or HSN..."
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-56"
+                    />
+                    <select
+                      value={invStockFilter}
+                      onChange={(e) => {
+                        setInvStockFilter(e.target.value);
+                        setInvPage(1);
+                      }}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                    >
+                      <option value="">All Stock Statuses</option>
+                      <option value="in_stock">In Stock</option>
+                      <option value="low">Low Stock</option>
+                      <option value="out">Out of Stock</option>
+                    </select>
+                  </div>
+                  {inventoryData.pagination && (
+                    <div className="flex items-center gap-2 text-xs text-slate-600">
+                      <span>
+                        Page {inventoryData.pagination.page} of {inventoryData.pagination.totalPages} (
+                        {inventoryData.pagination.total} items)
+                      </span>
+                      <button
+                        type="button"
+                        disabled={inventoryData.pagination.page <= 1}
+                        onClick={() => setInvPage((p) => Math.max(1, p - 1))}
+                        className="rounded border border-slate-300 px-2.5 py-1 font-semibold disabled:opacity-40"
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        disabled={inventoryData.pagination.page >= inventoryData.pagination.totalPages}
+                        onClick={() => setInvPage((p) => p + 1)}
+                        className="rounded border border-slate-300 px-2.5 py-1 font-semibold disabled:opacity-40"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left">
                   <thead className="bg-slate-50 text-xs uppercase text-slate-500 border-b">
                     <tr>
@@ -958,6 +1017,7 @@ export function ReportsPage() {
                     )}
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
           )}

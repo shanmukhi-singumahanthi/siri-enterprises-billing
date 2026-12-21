@@ -308,13 +308,23 @@ invoicesRouter.get(
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+    const offset = (page - 1) * limit;
 
-    const rows = await db
-      .select()
-      .from(invoices)
-      .where(whereClause)
-      .orderBy(desc(invoices.invoiceDate), desc(invoices.createdAt))
-      .limit(200);
+    const [rows, countRows] = await Promise.all([
+      db
+        .select()
+        .from(invoices)
+        .where(whereClause)
+        .orderBy(desc(invoices.invoiceDate), desc(invoices.createdAt))
+        .limit(limit)
+        .offset(offset),
+      db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(invoices)
+        .where(whereClause),
+    ]);
 
     let enriched = rows.map((inv) => ({
       ...inv,
@@ -325,7 +335,17 @@ invoicesRouter.get(
       enriched = enriched.filter((inv) => inv.effectivePaymentStatus === paymentStatus);
     }
 
-    res.json({ invoices: enriched });
+    const total = countRows[0]?.total ?? enriched.length;
+
+    res.json({
+      invoices: enriched,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    });
   })
 );
 

@@ -5,7 +5,11 @@ import { getDb } from '../db/index.js';
 import { companySettings, passwordResetTokens, users } from '../db/schema.js';
 import { env } from '../config/env.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
-import { requireOwner, resolveOwnerFromRequest } from '../middleware/auth.js';
+import {
+  invalidateOwnerCache,
+  requireOwner,
+  resolveOwnerFromRequest,
+} from '../middleware/auth.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
 import {
   generateSecureToken,
@@ -308,6 +312,7 @@ authRouter.post(
   '/logout',
   asyncHandler(async (req, res) => {
     const owner = await resolveOwnerFromRequest(req);
+    invalidateOwnerCache();
     clearSessionCookie(res);
 
     if (owner) {
@@ -369,6 +374,7 @@ authRouter.put(
       email: updated.email,
       role: 'OWNER',
     });
+    invalidateOwnerCache();
     setSessionCookie(res, token);
 
     await recordAuditLog({
@@ -439,6 +445,7 @@ authRouter.post(
       email: owner.email,
       role: 'OWNER',
     });
+    invalidateOwnerCache();
     setSessionCookie(res, token);
 
     await recordAuditLog({
@@ -573,6 +580,7 @@ authRouter.post(
       return tokenRow.userId;
     });
 
+    invalidateOwnerCache();
     clearSessionCookie(res);
 
     await recordAuditLog({
@@ -634,6 +642,7 @@ authRouter.post(
       })
       .where(eq(users.id, owner.id));
 
+    invalidateOwnerCache();
     clearSessionCookie(res);
 
     await recordAuditLog({

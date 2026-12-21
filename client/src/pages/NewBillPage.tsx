@@ -11,7 +11,7 @@ import {
   FileCheck2,
   ArrowLeft,
 } from 'lucide-react';
-import { apiRequest } from '@/lib/api';
+import { api, apiRequest } from '@/lib/api';
 import { formatINR } from '@/lib/format';
 import { INDIAN_STATES } from '@shared/types';
 
@@ -150,15 +150,15 @@ export function NewBillPage() {
       setLoadingInit(true);
       try {
         const [settingsRes, customersRes] = await Promise.all([
-          apiRequest<{
+          api.getCached<{
             settings: {
               stateCode: string;
               defaultPaymentTerms: string;
               gstRates: number[];
               availableUnits: string[];
             };
-          }>('/api/settings'),
-          apiRequest<{ customers: CustomerOption[] }>('/api/customers'),
+          }>('/api/settings', 60_000),
+          api.getCached<{ customers: CustomerOption[] }>('/api/customers?limit=200', 30_000),
         ]);
 
         setCompanyStateCode(settingsRes.settings.stateCode || '37');
@@ -243,7 +243,7 @@ export function NewBillPage() {
       setSearchingProducts(true);
       try {
         const res = await apiRequest<{ products: ProductOption[] }>(
-          `/api/products?search=${encodeURIComponent(productQuery.trim())}&limit=15`
+          `/api/products?search=${encodeURIComponent(productQuery.trim())}&limit=15&compact=true`
         );
         setProductResults(res.products);
       } catch {

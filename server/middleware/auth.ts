@@ -27,6 +27,60 @@ declare global {
   }
 }
 
+// Short-lived in-memory cache for the single Owner record (eliminates 1 DB round-trip per API call)
+interface CachedOwnerRecord {
+  owner: AuthenticatedOwner & { isActive: boolean };
+  expiresAt: number;
+}
+
+const OWNER_CACHE_TTL_MS = 30_000;
+let cachedOwner: CachedOwnerRecord | null = null;
+
+export function invalidateOwnerCache(): void {
+  cachedOwner = null;
+}
+
+async function fetchOwnerById(userId: string) {
+  if (cachedOwner && cachedOwner.owner.id === userId && cachedOwner.expiresAt > Date.now()) {
+    return cachedOwner.owner;
+  }
+
+  const db = getDb();
+  const rows = await db
+    .select({
+      id: users.id,
+      fullName: users.fullName,
+      email: users.email,
+      role: users.role,
+      isActive: users.isActive,
+      lastLoginAt: users.lastLoginAt,
+      passwordChangedAt: users.passwordChangedAt,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row || row.role !== 'OWNER') {
+    return null;
+  }
+
+  const record = {
+    id: row.id,
+    fullName: row.fullName,
+    email: row.email,
+    role: 'OWNER' as const,
+    isActive: row.isActive,
+    lastLoginAt: row.lastLoginAt,
+    passwordChangedAt: row.passwordChangedAt,
+    createdAt: row.createdAt,
+  };
+
+  cachedOwner = { owner: record, expiresAt: Date.now() + OWNER_CACHE_TTL_MS };
+  return record;
+}
+
 export async function resolveOwnerFromRequest(req: Request): Promise<AuthenticatedOwner | null> {
   const token = req.cookies?.[SESSION_COOKIE_NAME];
   if (!token || typeof token !== 'string') {
@@ -35,23 +89,8 @@ export async function resolveOwnerFromRequest(req: Request): Promise<Authenticat
 
   try {
     const payload = verifySessionToken(token);
-    const db = getDb();
-    const rows = await db
-      .select({
-        id: users.id,
-        fullName: users.fullName,
-        email: users.email,
-        role: users.role,
-        isActive: users.isActive,
-        lastLoginAt: users.lastLoginAt,
-        passwordChangedAt: users.passwordChangedAt,
-        createdAt: users.createdAt,
-      })
-      .from(users)
-      .where(eq(users.id, payload.sub))
-      .limit(1);
+    const owner = await fetchOwnerById(payload.sub);
 
-    const owner = rows[0];
     if (!owner || !owner.isActive || owner.role !== 'OWNER') {
       return null;
     }
