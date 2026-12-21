@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   Plus,
+  Minus,
   Trash2,
   Search,
   Save,
@@ -10,9 +11,24 @@ import {
   Loader2,
   FileCheck2,
   ArrowLeft,
+  ShoppingCart,
+  Package,
+  Check,
+  X,
 } from 'lucide-react';
 import { api, apiRequest } from '@/lib/api';
 import { formatINR } from '@/lib/format';
+import {
+  addProductToCart,
+  calculateCartSummary,
+  createBlankCartItem,
+  getEffectiveStock,
+  removeCartItem,
+  resolveSelectedBatch,
+  updateCartItemQuantity,
+  type BillCartItem,
+  type CartProductOption,
+} from '@/lib/billingCart';
 import { INDIAN_STATES } from '@shared/types';
 
 interface CustomerOption {
@@ -29,75 +45,10 @@ interface CustomerOption {
   stateCode: string;
 }
 
-interface ProductBatchOption {
-  id: string;
-  batchNumber: string;
-  currentQuantity: number;
-  sellingPrice: string;
-  expiryDate: string | null;
-}
-
-interface ProductOption {
-  id: string;
-  name: string;
-  partNumber: string;
-  hsnSacCode: string;
-  productSize: string | null;
-  material: string | null;
-  unit: string;
-  sellingPrice: string;
-  gstRate: string;
-  currentStock: number;
-  batches: ProductBatchOption[];
-}
-
-interface BillItemDraft {
-  key: string;
-  productId: string | null;
-  batchId: string | null;
-  productName: string;
-  description: string;
-  hsnSacCode: string;
-  partNumber: string;
-  productSize: string;
-  batchNumber: string;
-  unit: string;
-  quantity: number;
-  rate: number;
-  discountPercent: number;
-  gstRate: number;
-  availableStock: number | null;
-  batches: ProductBatchOption[];
-}
-
-function emptyItem(): BillItemDraft {
-  return {
-    key: crypto.randomUUID(),
-    productId: null,
-    batchId: null,
-    productName: '',
-    description: '',
-    hsnSacCode: '90211000',
-    partNumber: '',
-    productSize: '',
-    batchNumber: '',
-    unit: 'Nos',
-    quantity: 1,
-    rate: 0,
-    discountPercent: 0,
-    gstRate: 5,
-    availableStock: null,
-    batches: [],
-  };
-}
-
-function round2(n: number): number {
-  return Math.round((n + Number.EPSILON) * 100) / 100;
-}
-
 export function NewBillPage() {
   const navigate = useNavigate();
   const { id: editId } = useParams();
+  const cartSectionRef = useRef<HTMLDivElement | null>(null);
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -106,10 +57,14 @@ export function NewBillPage() {
   const [units, setUnits] = useState<string[]>(['Nos', 'Pcs', 'Set', 'Box', 'Pair', 'Pack']);
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
 
-  // Product picker search
+  // Product Catalogue & Add-to-Cart state
   const [productQuery, setProductQuery] = useState('');
-  const [productResults, setProductResults] = useState<ProductOption[]>([]);
+  const [onlyInStockCatalog, setOnlyInStockCatalog] = useState(false);
+  const [productResults, setProductResults] = useState<CartProductOption[]>([]);
   const [searchingProducts, setSearchingProducts] = useState(false);
+  const [selectedBatchByProduct, setSelectedBatchByProduct] = useState<Record<string, string>>({});
+  const [justAddedKey, setJustAddedKey] = useState<string | null>(null);
+  const [cartToast, setCartToast] = useState<string | null>(null);
 
   // Invoice Header fields
   const [customerId, setCustomerId] = useState<string>('');
@@ -140,7 +95,8 @@ export function NewBillPage() {
   const [notes, setNotes] = useState('');
   const [allowNegativeStockOverride, setAllowNegativeStockOverride] = useState(false);
 
-  const [items, setItems] = useState<BillItemDraft[]>([emptyItem()]);
+  // Cart items = Invoice line items (empty by default for a clean cart experience)
+  const [items, setItems] = useState<BillCartItem[]>([]);
   const [loadingInit, setLoadingInit] = useState(true);
   const [submitting, setSubmitting] = useState<'DRAFT' | 'FINALIZED' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -234,16 +190,22 @@ export function NewBillPage() {
     void init();
   }, [editId, navigate, today]);
 
+  // Debounced product catalogue search (shows top 12 matches or browsable default list)
   useEffect(() => {
-    if (!productQuery.trim()) {
-      setProductResults([]);
-      return;
-    }
     const t = setTimeout(async () => {
       setSearchingProducts(true);
       try {
-        const res = await apiRequest<{ products: ProductOption[] }>(
-          `/api/products?search=${encodeURIComponent(productQuery.trim())}&limit=15&compact=true`
+        const params = new URLSearchParams({
+          limit: '12',
+          compact: 'true',
+          sortBy: 'currentStock',
+          sortDir: 'desc',
+        });
+        if (productQuery.trim()) params.set('search', productQuery.trim());
+        if (onlyInStockCatalog) params.set('stockStatus', 'in_stock');
+
+        const res = await apiRequest<{ products: CartProductOption[] }>(
+          `/api/products?${params.toString()}`
         );
         setProductResults(res.products);
       } catch {
@@ -253,7 +215,7 @@ export function NewBillPage() {
       }
     }, 220);
     return () => clearTimeout(t);
-  }, [productQuery]);
+  }, [productQuery, onlyInStockCatalog]);
 
   function handleSelectCustomer(selectedId: string) {
     setCustomerId(selectedId);
@@ -273,94 +235,71 @@ export function NewBillPage() {
     setPlaceOfSupplyStateCode(c.stateCode || '37');
   }
 
-  function addProductFromSearch(p: ProductOption) {
-    const firstActiveBatch = p.batches.find((b) => b.currentQuantity > 0) || p.batches[0] || null;
-    const newItem: BillItemDraft = {
-      key: crypto.randomUUID(),
-      productId: p.id,
-      batchId: firstActiveBatch?.id || null,
-      productName: p.material ? `${p.name} (${p.material})` : p.name,
-      description: p.productSize || '',
-      hsnSacCode: p.hsnSacCode,
-      partNumber: p.partNumber,
-      productSize: p.productSize || '',
-      batchNumber: firstActiveBatch?.batchNumber || '',
-      unit: p.unit,
-      quantity: 1,
-      rate: Number(firstActiveBatch?.sellingPrice || p.sellingPrice || 0),
-      discountPercent: 0,
-      gstRate: Number(p.gstRate || 5),
-      availableStock: p.currentStock,
-      batches: p.batches,
-    };
-
-    setItems((prev) => {
-      if (prev.length === 1 && !prev[0].productName.trim() && prev[0].rate === 0) {
-        return [newItem];
-      }
-      return [...prev, newItem];
-    });
-    setProductQuery('');
-    setProductResults([]);
+  function showToastMessage(msg: string) {
+    setCartToast(msg);
+    window.setTimeout(() => {
+      setCartToast((curr) => (curr === msg ? null : curr));
+    }, 2600);
   }
 
-  function updateItem(key: string, patch: Partial<BillItemDraft>) {
+  function handleAddToCart(p: CartProductOption) {
+    setError(null);
+    const chosenBatchId = selectedBatchByProduct[p.id] ?? null;
+    const res = addProductToCart(items, p, chosenBatchId, allowNegativeStockOverride);
+    if (!res.ok) {
+      setError(res.error || 'Unable to add product to cart.');
+      return;
+    }
+    setItems(res.items);
+    setJustAddedKey(p.id);
+    window.setTimeout(() => {
+      setJustAddedKey((curr) => (curr === p.id ? null : curr));
+    }, 1200);
+    showToastMessage(
+      res.action === 'INCREMENTED'
+        ? `Increased quantity for "${res.itemName}" in cart.`
+        : `Added "${res.itemName}" to invoice cart.`
+    );
+  }
+
+  function handleQuantityChange(key: string, nextQty: number) {
+    setError(null);
+    const res = updateCartItemQuantity(items, key, nextQty, allowNegativeStockOverride);
+    if (!res.ok) {
+      setError(res.error || 'Invalid quantity.');
+      return;
+    }
+    setItems(res.items);
+  }
+
+  function updateItem(key: string, patch: Partial<BillCartItem>) {
     setItems((prev) => prev.map((it) => (it.key === key ? { ...it, ...patch } : it)));
   }
 
-  function removeItem(key: string) {
-    setItems((prev) => (prev.length <= 1 ? [emptyItem()] : prev.filter((it) => it.key !== key)));
+  function handleRemoveItem(key: string) {
+    setItems((prev) => removeCartItem(prev, key));
   }
 
   const isIntraState =
     companyStateCode.trim().padStart(2, '0') === placeOfSupplyStateCode.trim().padStart(2, '0');
 
-  const summary = useMemo(() => {
-    let subtotal = 0;
-    let totalDiscount = 0;
-    let taxableAmount = 0;
-    let cgst = 0;
-    let sgst = 0;
-    let igst = 0;
+  const summary = useMemo(() => calculateCartSummary(items, isIntraState), [items, isIntraState]);
 
-    const lineCalcs = items.map((it) => {
-      const gross = round2((Number(it.quantity) || 0) * (Number(it.rate) || 0));
-      const disc = round2((gross * (Number(it.discountPercent) || 0)) / 100);
-      const taxable = round2(Math.max(0, gross - disc));
-      const gst = Number(it.gstRate) || 0;
-      const lineCgst = isIntraState ? round2((taxable * (gst / 2)) / 100) : 0;
-      const lineSgst = isIntraState ? round2((taxable * (gst / 2)) / 100) : 0;
-      const lineIgst = !isIntraState ? round2((taxable * gst) / 100) : 0;
-      const total = round2(taxable + lineCgst + lineSgst + lineIgst);
+  const totalCartUnits = useMemo(
+    () => items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0),
+    [items]
+  );
 
-      subtotal = round2(subtotal + gross);
-      totalDiscount = round2(totalDiscount + disc);
-      taxableAmount = round2(taxableAmount + taxable);
-      cgst = round2(cgst + lineCgst);
-      sgst = round2(sgst + lineSgst);
-      igst = round2(igst + lineIgst);
-
-      return { gross, disc, taxable, total };
-    });
-
-    const totalTax = round2(cgst + sgst + igst);
-    const rawTotal = round2(taxableAmount + totalTax);
-    const grandTotal = Math.round(rawTotal);
-    const roundOff = round2(grandTotal - rawTotal);
-
-    return {
-      lineCalcs,
-      subtotal,
-      totalDiscount,
-      taxableAmount,
-      cgst,
-      sgst,
-      igst,
-      totalTax,
-      roundOff,
-      grandTotal,
-    };
-  }, [items, isIntraState]);
+  // Quick lookup for showing "In Cart (X)" badge on product cards
+  const inCartQtyByProductAndBatch = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const it of items) {
+      if (!it.productId) continue;
+      const k = `${it.productId}::${it.batchId ?? ''}`;
+      map.set(k, (map.get(k) || 0) + (Number(it.quantity) || 0));
+    }
+    return map;
+  }, [items]);
 
   async function submitInvoice(targetStatus: 'DRAFT' | 'FINALIZED', e?: FormEvent) {
     if (e) e.preventDefault();
@@ -368,7 +307,7 @@ export function NewBillPage() {
 
     const validItems = items.filter((it) => it.productName.trim().length > 0);
     if (validItems.length === 0) {
-      setError('Add at least one ortho product line before saving.');
+      setError('Your invoice cart is empty. Add at least one ortho product before saving.');
       return;
     }
 
@@ -446,9 +385,13 @@ export function NewBillPage() {
   }
 
   return (
-    <form onSubmit={(e) => void submitInvoice('FINALIZED', e)} className="mx-auto max-w-7xl space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
+    <form
+      onSubmit={(e) => void submitInvoice('FINALIZED', e)}
+      className="mx-auto max-w-7xl space-y-6"
+    >
+      {/* Top Action Header with Live Cart Counter */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="flex items-center gap-3 min-w-0">
           {editId && (
             <button
               type="button"
@@ -458,8 +401,8 @@ export function NewBillPage() {
               <ArrowLeft className="h-4 w-4" />
             </button>
           )}
-          <div>
-            <h1 className="text-2xl font-bold text-navy-900">
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-2xl font-bold text-navy-900 truncate">
               {editId ? 'Edit Draft GST Invoice' : 'New GST Tax Invoice'}
             </h1>
             <p className="mt-0.5 text-xs text-slate-500">
@@ -477,12 +420,26 @@ export function NewBillPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              cartSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-navy-200 bg-navy-50 px-3.5 py-2 text-xs font-bold text-navy-900 hover:bg-navy-100"
+          >
+            <ShoppingCart className="h-4 w-4" />
+            <span>Cart</span>
+            <span className="inline-flex min-w-[22px] items-center justify-center rounded-full bg-navy-900 px-1.5 py-0.5 text-[11px] font-bold text-white">
+              {items.length}
+            </span>
+          </button>
+
           <button
             type="button"
             disabled={submitting !== null}
             onClick={() => void submitInvoice('DRAFT')}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
           >
             {submitting === 'DRAFT' ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -494,7 +451,7 @@ export function NewBillPage() {
           <button
             type="submit"
             disabled={submitting !== null}
-            className="inline-flex items-center gap-2 rounded-lg bg-navy-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-navy-900 px-5 py-2 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
           >
             {submitting === 'FINALIZED' ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -506,17 +463,42 @@ export function NewBillPage() {
         </div>
       </div>
 
+      {cartToast && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-800 shadow-xs">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>{cartToast}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCartToast(null)}
+            className="text-emerald-600 hover:text-emerald-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {error && (
-        <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 p-3.5 text-sm text-red-700">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{error}</span>
+        <div className="flex items-start justify-between gap-2.5 rounded-lg border border-red-200 bg-red-50 p-3.5 text-sm text-red-700">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="text-red-500 hover:text-red-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
       {/* Top Grid: Customer + Invoice Metadata */}
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Buyer / Hospital Details */}
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-7 space-y-4">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs lg:col-span-7 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold uppercase tracking-wide text-navy-900">
               Buyer / Hospital Details
@@ -524,7 +506,7 @@ export function NewBillPage() {
             <select
               value={customerId}
               onChange={(e) => handleSelectCustomer(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800"
+              className="w-full sm:w-auto max-w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800"
             >
               <option value="">-- Walk-in / Enter Manually --</option>
               {customers.map((c) => (
@@ -649,7 +631,7 @@ export function NewBillPage() {
         </div>
 
         {/* Invoice & Dispatch Metadata */}
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-5 space-y-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs lg:col-span-5 space-y-3">
           <h2 className="text-sm font-bold uppercase tracking-wide text-navy-900">
             Invoice &amp; Dispatch Details
           </h2>
@@ -784,248 +766,633 @@ export function NewBillPage() {
         </div>
       </div>
 
-      {/* Product Search & Line Items Table */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-bold uppercase tracking-wide text-navy-900">
-            Goods &amp; Ortho Implants
-          </h2>
-          <div className="relative w-full max-w-lg">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              value={productQuery}
-              onChange={(e) => setProductQuery(e.target.value)}
-              placeholder="Quick add: type product name, part no. (e.g. 251.80 / T146.20), or batch..."
-              className="w-full rounded-lg border border-navy-200 bg-navy-50/40 py-2 pl-9 pr-3 text-sm outline-none focus:border-navy-700 focus:bg-white"
-            />
-            {(productResults.length > 0 || searchingProducts) && (
-              <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-64 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
-                {searchingProducts ? (
-                  <div className="p-3 text-xs text-slate-500">Searching catalogue...</div>
-                ) : (
-                  productResults.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => addProductFromSearch(p)}
-                      className="flex w-full items-center justify-between gap-3 border-b border-slate-100 px-3.5 py-2.5 text-left text-xs hover:bg-navy-50"
-                    >
-                      <div>
-                        <div className="font-semibold text-navy-900">
-                          {p.name}{' '}
+      {/* SECTION 1: PRODUCT CATALOGUE SELECTION WITH "ADD TO CART" */}
+      <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div>
+            <h2 className="text-sm font-bold uppercase tracking-wide text-navy-900 flex items-center gap-2">
+              <Package className="h-4 w-4" />
+              Select Ortho Products &amp; Add to Cart
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Search by product name, part number (e.g. 251.80, T001.04), or batch number. Adding to cart never deducts stock until you finalize the invoice.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyInStockCatalog}
+                onChange={(e) => setOnlyInStockCatalog(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              In Stock Only
+            </label>
+          </div>
+        </div>
+
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            value={productQuery}
+            onChange={(e) => setProductQuery(e.target.value)}
+            placeholder="Search by product name, part number, or batch number..."
+            className="w-full rounded-lg border border-navy-200 bg-navy-50/35 py-2.5 pl-10 pr-10 text-sm outline-none focus:border-navy-700 focus:bg-white"
+          />
+          {productQuery && (
+            <button
+              type="button"
+              onClick={() => setProductQuery('')}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              aria-label="Clear product search"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        {searchingProducts ? (
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 animate-pulse">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="h-32 rounded-xl border border-slate-200 bg-slate-50" />
+            ))}
+          </div>
+        ) : productResults.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-8 text-center text-xs text-slate-500">
+            No matching products found. Try searching by part number, product name, or disable &ldquo;In Stock Only&rdquo;.
+          </div>
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {productResults.map((p) => {
+              const selectedBatch = resolveSelectedBatch(p, selectedBatchByProduct[p.id]);
+              const activeStock = getEffectiveStock(p, selectedBatch);
+              const displayRate =
+                selectedBatch && Number(selectedBatch.sellingPrice) > 0
+                  ? Number(selectedBatch.sellingPrice)
+                  : Number(p.sellingPrice || 0);
+              const cartKey = `${p.id}::${selectedBatch?.id ?? ''}`;
+              const qtyInCart = inCartQtyByProductAndBatch.get(cartKey) || 0;
+              const isJustAdded = justAddedKey === p.id;
+              const outOfStockBlocked = !allowNegativeStockOverride && activeStock <= 0;
+
+              return (
+                <div
+                  key={p.id}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs hover:border-navy-300 transition"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-navy-900 leading-snug line-clamp-2">
+                          {p.name}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                          <span className="font-mono font-semibold text-slate-700">
+                            {p.partNumber}
+                          </span>
                           {p.material && (
-                            <span className="ml-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px]">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                p.material.toLowerCase().includes('titan')
+                                  ? 'bg-indigo-50 text-indigo-700'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
                               {p.material}
                             </span>
                           )}
-                        </div>
-                        <div className="text-slate-500">
-                          Part: <span className="font-mono">{p.partNumber}</span> &middot; HSN:{' '}
-                          {p.hsnSacCode} &middot; GST: {Number(p.gstRate)}%
+                          <span>GST {Number(p.gstRate)}%</span>
                         </div>
                       </div>
-                      <div className="text-right shrink-0">
-                        <div className="font-semibold text-slate-900">
-                          {formatINR(p.sellingPrice)}
-                        </div>
-                        <div
-                          className={`text-[11px] font-medium ${
-                            p.currentStock <= 0 ? 'text-red-600' : 'text-emerald-700'
-                          }`}
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          activeStock <= 0
+                            ? 'bg-red-50 text-red-700'
+                            : activeStock <= 5
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        Stock: {activeStock} {p.unit}
+                      </span>
+                    </div>
+
+                    {/* Batch selector when multiple batches exist, or batch label */}
+                    {p.batches.length > 1 ? (
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-0.5">
+                          Select Batch
+                        </label>
+                        <select
+                          value={selectedBatch?.id || ''}
+                          onChange={(e) =>
+                            setSelectedBatchByProduct((prev) => ({
+                              ...prev,
+                              [p.id]: e.target.value,
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-mono"
                         >
-                          Stock: {p.currentStock} {p.unit}
-                        </div>
+                          {p.batches.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.batchNumber} • Stock: {b.currentQuantity} {p.unit}
+                              {b.expiryDate ? ` • Exp ${b.expiryDate}` : ''}
+                            </option>
+                          ))}
+                        </select>
                       </div>
+                    ) : (
+                      <div className="text-[11px] text-slate-500">
+                        Batch:{' '}
+                        <span className="font-mono font-medium text-slate-700">
+                          {selectedBatch?.batchNumber || 'Standard / No batch'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+                    <div>
+                      <div className="text-base font-bold text-slate-900">
+                        {formatINR(displayRate)}
+                      </div>
+                      {qtyInCart > 0 && (
+                        <div className="text-[11px] font-semibold text-emerald-700">
+                          In Cart: {qtyInCart} {p.unit}
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleAddToCart(p)}
+                      disabled={outOfStockBlocked}
+                      className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                        isJustAdded
+                          ? 'bg-emerald-600 text-white'
+                          : outOfStockBlocked
+                            ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                            : 'bg-navy-900 text-white hover:bg-navy-800'
+                      }`}
+                    >
+                      {isJustAdded ? (
+                        <>
+                          <Check className="h-4 w-4" />
+                          Added
+                        </>
+                      ) : (
+                        <>
+                          <ShoppingCart className="h-3.5 w-3.5" />
+                          {qtyInCart > 0 ? 'Add +1' : 'Add to Cart'}
+                        </>
+                      )}
                     </button>
-                  ))
-                )}
-              </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* SECTION 2: DEDICATED INVOICE CART PANEL */}
+      <div
+        ref={cartSectionRef}
+        className="rounded-xl border-2 border-navy-100 bg-white p-4 sm:p-5 shadow-xs space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-navy-900 text-white">
+              <ShoppingCart className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-wide text-navy-900 flex items-center gap-2">
+                Invoice Cart
+                <span className="rounded-full bg-navy-100 px-2 py-0.5 text-xs font-bold text-navy-900">
+                  {items.length} {items.length === 1 ? 'item' : 'items'} • {totalCartUnits}{' '}
+                  {totalCartUnits === 1 ? 'unit' : 'units'}
+                </span>
+              </h2>
+              <p className="text-xs text-slate-500">
+                Adjust quantities, rates, discounts, or GST slabs — totals recalculate automatically.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setItems((prev) => [...prev, createBlankCartItem()])}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-semibold text-navy-900 hover:bg-slate-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Custom Line
+            </button>
+            {items.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setItems([])}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear Cart
+              </button>
             )}
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 font-semibold uppercase text-slate-600">
-              <tr>
-                <th className="px-2 py-2.5 w-8">#</th>
-                <th className="px-2 py-2.5 min-w-[230px]">Description of Goods</th>
-                <th className="px-2 py-2.5 w-24">Part No.</th>
-                <th className="px-2 py-2.5 w-28">Batch</th>
-                <th className="px-2 py-2.5 w-24">HSN/SAC</th>
-                <th className="px-2 py-2.5 w-16">Qty</th>
-                <th className="px-2 py-2.5 w-24">Rate (₹)</th>
-                <th className="px-2 py-2.5 w-20">Unit</th>
-                <th className="px-2 py-2.5 w-16">Disc %</th>
-                <th className="px-2 py-2.5 w-20">GST %</th>
-                <th className="px-2 py-2.5 text-right w-24">Amount</th>
-                <th className="px-2 py-2.5 w-8"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
+        {/* Empty Cart State */}
+        {items.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 py-12 px-4 text-center">
+            <ShoppingCart className="mx-auto h-10 w-10 text-slate-300" />
+            <p className="mt-3 text-sm font-semibold text-slate-700">Your invoice cart is empty</p>
+            <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
+              Search ortho instruments or implants above and click{' '}
+              <strong>&ldquo;Add to Cart&rdquo;</strong> to build this GST invoice, or click{' '}
+              <strong>&ldquo;Add Custom Line&rdquo;</strong> for a manual entry.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Mobile & Tablet Cart Cards (Zero Horizontal Overflow) */}
+            <div className="space-y-3 lg:hidden">
               {items.map((it, idx) => {
                 const calc = summary.lineCalcs[idx];
+                const stockExceeded =
+                  !allowNegativeStockOverride &&
+                  it.availableStock !== null &&
+                  it.quantity > it.availableStock;
                 return (
-                  <tr key={it.key} className="align-top">
-                    <td className="px-2 py-2.5 font-medium text-slate-500">{idx + 1}</td>
-                    <td className="px-2 py-2">
-                      <input
-                        required
-                        value={it.productName}
-                        onChange={(e) => updateItem(it.key, { productName: e.target.value })}
-                        placeholder="Item name / size"
-                        className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
-                      />
-                      {it.availableStock !== null && (
-                        <span
-                          className={`mt-0.5 block text-[10px] ${
-                            it.availableStock < it.quantity ? 'text-red-600 font-semibold' : 'text-slate-400'
-                          }`}
-                        >
-                          Available stock: {it.availableStock} {it.unit}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-2 py-2">
-                      <input
-                        value={it.partNumber}
-                        onChange={(e) => updateItem(it.key, { partNumber: e.target.value })}
-                        className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      {it.batches.length > 0 ? (
+                  <div
+                    key={it.key}
+                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-bold text-slate-400">#{idx + 1}</span>
+                          <input
+                            required
+                            value={it.productName}
+                            onChange={(e) => updateItem(it.key, { productName: e.target.value })}
+                            placeholder="Item description"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-navy-900"
+                          />
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] text-slate-500">
+                          {it.partNumber && (
+                            <span className="font-mono">Part: {it.partNumber}</span>
+                          )}
+                          <span>HSN: {it.hsnSacCode}</span>
+                          {it.availableStock !== null && (
+                            <span
+                              className={
+                                stockExceeded ? 'font-bold text-red-600' : 'text-emerald-700'
+                              }
+                            >
+                              Avail: {it.availableStock} {it.unit}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveItem(it.key)}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50"
+                        aria-label="Remove item from cart"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    {/* Quantity Stepper + Batch */}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
+                          Quantity ({it.unit})
+                        </label>
+                        <div className="flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => handleQuantityChange(it.key, it.quantity - 1)}
+                            disabled={it.quantity <= 1}
+                            className="flex h-10 w-10 items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                            aria-label="Decrease quantity"
+                          >
+                            <Minus className="h-4 w-4" />
+                          </button>
+                          <input
+                            type="number"
+                            min={1}
+                            value={it.quantity}
+                            onChange={(e) => handleQuantityChange(it.key, Number(e.target.value))}
+                            className="w-full text-center text-sm font-bold text-slate-900 outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleQuantityChange(it.key, it.quantity + 1)}
+                            className="flex h-10 w-10 items-center justify-center text-slate-700 hover:bg-slate-100"
+                            aria-label="Increase quantity"
+                          >
+                            <Plus className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
+                          Batch
+                        </label>
+                        {it.batches.length > 0 ? (
+                          <select
+                            value={it.batchId || ''}
+                            onChange={(e) => {
+                              const b = it.batches.find((x) => x.id === e.target.value);
+                              updateItem(it.key, {
+                                batchId: b?.id || null,
+                                batchNumber: b?.batchNumber || '',
+                                availableStock: b ? b.currentQuantity : it.availableStock,
+                                ...(b && Number(b.sellingPrice) > 0
+                                  ? { rate: Number(b.sellingPrice) }
+                                  : {}),
+                              });
+                            }}
+                            className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-mono"
+                          >
+                            <option value="">No Batch</option>
+                            {it.batches.map((b) => (
+                              <option key={b.id} value={b.id}>
+                                {b.batchNumber} ({b.currentQuantity})
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            value={it.batchNumber}
+                            onChange={(e) => updateItem(it.key, { batchNumber: e.target.value })}
+                            placeholder="Batch #"
+                            className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Rate, Discount, GST */}
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
+                          Rate (₹)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          value={it.rate}
+                          onChange={(e) => updateItem(it.key, { rate: Number(e.target.value) })}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
+                          Disc %
+                        </label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min={0}
+                          max={100}
+                          value={it.discountPercent}
+                          onChange={(e) =>
+                            updateItem(it.key, { discountPercent: Number(e.target.value) })
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
+                          GST %
+                        </label>
                         <select
-                          value={it.batchId || ''}
-                          onChange={(e) => {
-                            const b = it.batches.find((x) => x.id === e.target.value);
-                            updateItem(it.key, {
-                              batchId: b?.id || null,
-                              batchNumber: b?.batchNumber || '',
-                              ...(b && Number(b.sellingPrice) > 0
-                                ? { rate: Number(b.sellingPrice) }
-                                : {}),
-                            });
-                          }}
-                          className="w-full rounded border border-slate-300 bg-white px-1.5 py-1.5 text-xs"
+                          value={it.gstRate}
+                          onChange={(e) => updateItem(it.key, { gstRate: Number(e.target.value) })}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
                         >
-                          <option value="">No Batch</option>
-                          {it.batches.map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {b.batchNumber} ({b.currentQuantity})
+                          {gstRates.map((r) => (
+                            <option key={r} value={r}>
+                              {r}%
                             </option>
                           ))}
                         </select>
-                      ) : (
-                        <input
-                          value={it.batchNumber}
-                          onChange={(e) => updateItem(it.key, { batchNumber: e.target.value })}
-                          placeholder="Batch"
-                          className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
-                        />
-                      )}
-                    </td>
-                    <td className="px-2 py-2">
-                      <input
-                        required
-                        value={it.hsnSacCode}
-                        onChange={(e) => updateItem(it.key, { hsnSacCode: e.target.value })}
-                        className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <input
-                        type="number"
-                        min={1}
-                        required
-                        value={it.quantity}
-                        onChange={(e) => updateItem(it.key, { quantity: Number(e.target.value) })}
-                        className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        required
-                        value={it.rate}
-                        onChange={(e) => updateItem(it.key, { rate: Number(e.target.value) })}
-                        className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <select
-                        value={it.unit}
-                        onChange={(e) => updateItem(it.key, { unit: e.target.value })}
-                        className="w-full rounded border border-slate-300 bg-white px-1.5 py-1.5 text-xs"
-                      >
-                        {units.map((u) => (
-                          <option key={u} value={u}>
-                            {u}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="px-2 py-2">
-                      <input
-                        type="number"
-                        step="0.5"
-                        min={0}
-                        max={100}
-                        value={it.discountPercent}
-                        onChange={(e) =>
-                          updateItem(it.key, { discountPercent: Number(e.target.value) })
-                        }
-                        className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
-                      />
-                    </td>
-                    <td className="px-2 py-2">
-                      <select
-                        value={it.gstRate}
-                        onChange={(e) => updateItem(it.key, { gstRate: Number(e.target.value) })}
-                        className="w-full rounded border border-slate-300 bg-white px-1.5 py-1.5 text-xs"
-                      >
-                        {gstRates.map((r) => (
-                          <option key={r} value={r}>
-                            {r}%
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="px-2 py-2.5 text-right font-semibold text-slate-900">
-                      {formatINR(calc?.total || 0)}
-                    </td>
-                    <td className="px-2 py-2">
-                      <button
-                        type="button"
-                        onClick={() => removeItem(it.key)}
-                        className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                        title="Remove line"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </td>
-                  </tr>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between border-t border-slate-200 pt-2 text-xs">
+                      <span className="text-slate-500">
+                        Taxable: {formatINR(calc?.taxable || 0)} + GST:{' '}
+                        {formatINR(calc?.taxAmount || 0)}
+                      </span>
+                      <span className="text-sm font-bold text-navy-900">
+                        {formatINR(calc?.total || 0)}
+                      </span>
+                    </div>
+                  </div>
                 );
               })}
-            </tbody>
-          </table>
-        </div>
+            </div>
 
-        <button
-          type="button"
-          onClick={() => setItems((prev) => [...prev, emptyItem()])}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-semibold text-navy-900 hover:bg-slate-50"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Add Blank Line Item
-        </button>
+            {/* Desktop Cart Table */}
+            <div className="hidden lg:block overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 font-semibold uppercase text-slate-600">
+                  <tr>
+                    <th className="px-2 py-2.5 w-8">#</th>
+                    <th className="px-2 py-2.5 min-w-[220px]">Description of Goods</th>
+                    <th className="px-2 py-2.5 w-24">Part No.</th>
+                    <th className="px-2 py-2.5 w-32">Batch</th>
+                    <th className="px-2 py-2.5 w-24">HSN/SAC</th>
+                    <th className="px-2 py-2.5 w-28 text-center">Qty</th>
+                    <th className="px-2 py-2.5 w-24">Rate (₹)</th>
+                    <th className="px-2 py-2.5 w-16">Disc %</th>
+                    <th className="px-2 py-2.5 w-20">GST %</th>
+                    <th className="px-2 py-2.5 text-right w-28">Line Total</th>
+                    <th className="px-2 py-2.5 w-9"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {items.map((it, idx) => {
+                    const calc = summary.lineCalcs[idx];
+                    return (
+                      <tr key={it.key} className="align-top hover:bg-slate-50/50">
+                        <td className="px-2 py-2.5 font-medium text-slate-500">{idx + 1}</td>
+                        <td className="px-2 py-2">
+                          <input
+                            required
+                            value={it.productName}
+                            onChange={(e) => updateItem(it.key, { productName: e.target.value })}
+                            placeholder="Item name / size"
+                            className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-medium"
+                          />
+                          {it.availableStock !== null && (
+                            <span
+                              className={`mt-0.5 block text-[10px] ${
+                                it.availableStock < it.quantity
+                                  ? 'text-red-600 font-semibold'
+                                  : 'text-emerald-700'
+                              }`}
+                            >
+                              Available stock: {it.availableStock} {it.unit}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            value={it.partNumber}
+                            onChange={(e) => updateItem(it.key, { partNumber: e.target.value })}
+                            className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          {it.batches.length > 0 ? (
+                            <select
+                              value={it.batchId || ''}
+                              onChange={(e) => {
+                                const b = it.batches.find((x) => x.id === e.target.value);
+                                updateItem(it.key, {
+                                  batchId: b?.id || null,
+                                  batchNumber: b?.batchNumber || '',
+                                  availableStock: b ? b.currentQuantity : it.availableStock,
+                                  ...(b && Number(b.sellingPrice) > 0
+                                    ? { rate: Number(b.sellingPrice) }
+                                    : {}),
+                                });
+                              }}
+                              className="w-full rounded border border-slate-300 bg-white px-1.5 py-1.5 text-xs font-mono"
+                            >
+                              <option value="">No Batch</option>
+                              {it.batches.map((b) => (
+                                <option key={b.id} value={b.id}>
+                                  {b.batchNumber} ({b.currentQuantity})
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              value={it.batchNumber}
+                              onChange={(e) => updateItem(it.key, { batchNumber: e.target.value })}
+                              placeholder="Batch"
+                              className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
+                            />
+                          )}
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            required
+                            value={it.hsnSacCode}
+                            onChange={(e) => updateItem(it.key, { hsnSacCode: e.target.value })}
+                            className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <div className="flex items-center rounded border border-slate-300 bg-white overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() => handleQuantityChange(it.key, it.quantity - 1)}
+                              disabled={it.quantity <= 1}
+                              className="px-1.5 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                              aria-label="Decrease quantity"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <input
+                              type="number"
+                              min={1}
+                              required
+                              value={it.quantity}
+                              onChange={(e) =>
+                                handleQuantityChange(it.key, Number(e.target.value))
+                              }
+                              className="w-10 text-center text-xs font-semibold outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleQuantityChange(it.key, it.quantity + 1)}
+                              className="px-1.5 py-1.5 text-slate-600 hover:bg-slate-100"
+                              aria-label="Increase quantity"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            required
+                            value={it.rate}
+                            onChange={(e) => updateItem(it.key, { rate: Number(e.target.value) })}
+                            className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={0}
+                            max={100}
+                            value={it.discountPercent}
+                            onChange={(e) =>
+                              updateItem(it.key, { discountPercent: Number(e.target.value) })
+                            }
+                            className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
+                          />
+                        </td>
+                        <td className="px-2 py-2">
+                          <select
+                            value={it.gstRate}
+                            onChange={(e) =>
+                              updateItem(it.key, { gstRate: Number(e.target.value) })
+                            }
+                            className="w-full rounded border border-slate-300 bg-white px-1.5 py-1.5 text-xs"
+                          >
+                            {gstRates.map((r) => (
+                              <option key={r} value={r}>
+                                {r}%
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-2 py-2.5 text-right">
+                          <div className="font-semibold text-slate-900">
+                            {formatINR(calc?.total || 0)}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            GST: {formatINR(calc?.taxAmount || 0)}
+                          </div>
+                        </td>
+                        <td className="px-2 py-2">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveItem(it.key)}
+                            className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            title="Remove from cart"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Bottom Summary & Notes */}
       <div className="grid gap-6 lg:grid-cols-12">
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-7 space-y-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs lg:col-span-7 space-y-3">
           <label className="block text-xs font-semibold uppercase text-slate-600">
             Invoice Remarks / Surgical Case Notes (Optional)
           </label>
@@ -1036,14 +1403,17 @@ export function NewBillPage() {
             placeholder="Patient/OT reference, courier tracking, or billing remarks..."
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
-          <label className="inline-flex items-center gap-2 text-xs text-slate-600">
+          <label className="inline-flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
             <input
               type="checkbox"
               checked={allowNegativeStockOverride}
               onChange={(e) => setAllowNegativeStockOverride(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300"
             />
-            Authorize negative stock override if billing emergency consignment items before purchase
-            entry
+            <span>
+              Authorize negative stock override if billing emergency consignment items before
+              purchase entry
+            </span>
           </label>
           <p className="text-[11px] text-slate-500">
             <CheckCircle2 className="mr-1 inline h-3.5 w-3.5 text-emerald-600" />
@@ -1052,7 +1422,7 @@ export function NewBillPage() {
           </p>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-5 space-y-2.5 text-sm">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs lg:col-span-5 space-y-2.5 text-sm">
           <div className="flex justify-between text-slate-600">
             <span>Subtotal</span>
             <span>{formatINR(summary.subtotal)}</span>
@@ -1086,7 +1456,9 @@ export function NewBillPage() {
           )}
           <div className="flex justify-between text-xs text-slate-500">
             <span>Round Off</span>
-            <span>{summary.roundOff >= 0 ? `+${summary.roundOff.toFixed(2)}` : summary.roundOff.toFixed(2)}</span>
+            <span>
+              {summary.roundOff >= 0 ? `+${summary.roundOff.toFixed(2)}` : summary.roundOff.toFixed(2)}
+            </span>
           </div>
           <div className="flex justify-between border-t-2 border-navy-900 pt-3 text-lg font-bold text-navy-900">
             <span>Grand Total</span>

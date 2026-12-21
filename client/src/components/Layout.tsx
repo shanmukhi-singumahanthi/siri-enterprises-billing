@@ -155,6 +155,9 @@ export function Layout() {
             >
               <Menu className="h-5 w-5" />
             </button>
+            <div className="lg:hidden shrink-0">
+              <BrandMark compact />
+            </div>
             <div className="min-w-0">
               <p className="truncate text-sm font-bold text-navy-900">
                 SIRI ENTERPRISES

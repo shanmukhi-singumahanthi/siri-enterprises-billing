@@ -9,12 +9,14 @@ export function BrandMark({ compact = false, dark = false }: BrandMarkProps) {
   const { companyName, tagline, logoUrl } = useAuth();
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3 min-w-0">
       <div
-        className={`flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border ${
+        className={`flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white px-2 py-1 ${
+          compact ? 'h-9 w-12' : 'h-11 w-14'
+        } ${
           dark
-            ? 'border-white/15 bg-white/10'
-            : 'border-slate-200 bg-navy-900'
+            ? 'border border-white/30 shadow-md ring-1 ring-black/15'
+            : 'border border-slate-200 shadow-xs'
         }`}
       >
         <img
