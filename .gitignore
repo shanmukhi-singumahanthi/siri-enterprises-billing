@@ -15,6 +15,14 @@ build/
 # Vercel
 .vercel/
 
+# Local offline SQLite databases & backups (NEVER commit business data)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
 # Logs
 *.log
 npm-debug.log*
