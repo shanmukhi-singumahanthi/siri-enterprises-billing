@@ -15,8 +15,19 @@ import { purchasesRouter } from './routes/purchases.js';
 import { paymentsRouter } from './routes/payments.js';
 import { reportsRouter } from './routes/reports.js';
 import { dashboardRouter } from './routes/dashboard.js';
+import { runtimeRouter } from './routes/runtime.js';
+import { offlineRuntime } from './offline/runtime.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { invalidateServerCache } from './utils/cache.js';
+
+let cachedOfflineRouter: express.Router | null = null;
+async function getLazyOfflineRouter(): Promise<express.Router> {
+  if (!cachedOfflineRouter) {
+    const mod = await import('./offline/offlineRouter.js');
+    cachedOfflineRouter = mod.createOfflineApiRouter();
+  }
+  return cachedOfflineRouter;
+}
 
 export function createApp() {
   const app = express();
@@ -53,8 +64,21 @@ export function createApp() {
     next();
   });
 
-  // Public system & auth endpoints
+  // Public system, runtime status & auth endpoints
   app.use('/api/health', healthRouter);
+  app.use('/api/runtime', runtimeRouter);
+
+  // Local Desktop Dual-Mode Offline Interceptor (NEVER loaded on Vercel serverless cloud)
+  app.use('/api', (req, res, next) => {
+    if (!offlineRuntime.isLocalDualModeEnabled()) {
+      next();
+      return;
+    }
+    getLazyOfflineRouter()
+      .then((router) => router(req, res, next))
+      .catch(next);
+  });
+
   app.use('/api/auth', authRouter);
 
   // Protected business module endpoints (Single Owner only)

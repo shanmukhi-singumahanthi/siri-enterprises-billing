@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from '@/context/AuthContext';
+import { RuntimeProvider } from '@/context/RuntimeContext';
 import { ProtectedRoute } from '@/components/ProtectedRoute';
 import { Layout } from '@/components/Layout';
 import { LoginPage } from '@/pages/LoginPage';
@@ -58,8 +59,9 @@ function PageLoader() {
 export function App() {
   return (
     <BrowserRouter>
-      <AuthProvider>
-        <Suspense fallback={<PageLoader />}>
+      <RuntimeProvider>
+        <AuthProvider>
+          <Suspense fallback={<PageLoader />}>
           <Routes>
             {/* Public Auth Routes */}
             <Route path="/login" element={<LoginPage />} />
@@ -88,8 +90,9 @@ export function App() {
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
-        </Suspense>
-      </AuthProvider>
+          </Suspense>
+        </AuthProvider>
+      </RuntimeProvider>
     </BrowserRouter>
   );
 }

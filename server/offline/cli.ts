@@ -1,6 +1,11 @@
 import 'dotenv/config';
 import { closeDb } from '../db/index.js';
-import { checkOfflineDbHealth, closeOfflineDb, openOfflineDb } from './db.js';
+import {
+  checkOfflineDbHealth,
+  closeOfflineDb,
+  openOfflineDb,
+  searchOfflineProductsFts,
+} from './db.js';
 import {
   createOfflineBackup,
   listOfflineBackups,
@@ -34,6 +39,83 @@ async function main() {
       case 'health': {
         const health = checkOfflineDbHealth(dbPath);
         console.log(JSON.stringify({ ok: true, action: 'health', health }, null, 2));
+        break;
+      }
+
+      case 'verify-import': {
+        const { sqlite } = openOfflineDb(dbPath);
+        const health = checkOfflineDbHealth(dbPath);
+        const fkViolations = sqlite.pragma('foreign_key_check') as unknown[];
+        const integrity = String(sqlite.pragma('integrity_check', { simple: true }));
+        const owner = sqlite
+          .prepare(
+            `SELECT id, full_name AS fullName, email, role, is_active AS isActive,
+                    CASE WHEN password_hash LIKE '$2%' THEN 'bcrypt' ELSE 'unknown' END AS passwordHashFormat
+             FROM users WHERE role = 'OWNER' LIMIT 1`
+          )
+          .get();
+        const company = sqlite
+          .prepare(
+            `SELECT company_name AS companyName, gstin, msme_number AS msmeNumber,
+                    state, state_code AS stateCode, invoice_prefix AS invoicePrefix,
+                    next_invoice_sequence AS nextInvoiceSequence
+             FROM company_settings LIMIT 1`
+          )
+          .get();
+        const linkedProducts = (
+          sqlite
+            .prepare(
+              `SELECT count(*) AS c FROM products p INNER JOIN product_categories c ON p.category_id = c.id`
+            )
+            .get() as { c: number }
+        ).c;
+        const orphanCategoryRefs = (
+          sqlite
+            .prepare(
+              `SELECT count(*) AS c FROM products WHERE category_id IS NOT NULL AND category_id NOT IN (SELECT id FROM product_categories)`
+            )
+            .get() as { c: number }
+        ).c;
+        const ftsIndexed = (
+          sqlite.prepare(`SELECT count(*) AS c FROM products_fts`).get() as { c: number }
+        ).c;
+        const t0 = performance.now();
+        const sampleResults = searchOfflineProductsFts(sqlite, 'Lag Screw', 5);
+        const sampleSearchMs = Number((performance.now() - t0).toFixed(2));
+
+        const ok =
+          integrity === 'ok' &&
+          fkViolations.length === 0 &&
+          orphanCategoryRefs === 0 &&
+          Boolean(owner) &&
+          Boolean(company) &&
+          ftsIndexed === health.counts.products;
+
+        console.log(
+          JSON.stringify(
+            {
+              ok,
+              action: 'verify-import',
+              integrity,
+              fkViolationCount: fkViolations.length,
+              orphanCategoryRefs,
+              ftsIndexed,
+              linkedProducts,
+              owner,
+              company,
+              counts: health.counts,
+              sampleSearch: {
+                query: 'Lag Screw',
+                latencyMs: sampleSearchMs,
+                matches: sampleResults.length,
+                firstMatch: sampleResults[0]?.name ?? null,
+              },
+            },
+            null,
+            2
+          )
+        );
+        if (!ok) process.exitCode = 1;
         break;
       }
 

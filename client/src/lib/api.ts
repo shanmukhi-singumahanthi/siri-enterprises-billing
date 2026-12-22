@@ -84,6 +84,9 @@ async function executeFetch<T>(url: string, options: RequestInit = {}): Promise<
   // Automatically invalidate cached GET data whenever any mutation succeeds
   if (method !== 'GET') {
     getCache.clear();
+    if (typeof window !== 'undefined' && !url.startsWith('/api/runtime')) {
+      window.dispatchEvent(new CustomEvent('siri:mutation'));
+    }
   }
 
   return payload as T;
