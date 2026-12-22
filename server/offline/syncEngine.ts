@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import {
   customers,
+  expenses,
   invoiceItems,
   invoices,
   paymentAllocations,
@@ -10,9 +12,11 @@ import {
   productBatches,
   products,
   stockMovements,
+  suppliers,
 } from '../db/schema.js';
 import { openOfflineDb } from './db.js';
 import { offlineRuntime } from './runtime.js';
+import { recordSyncConflict, type ConflictResolutionAction } from './conflicts.js';
 import { round2 } from '../utils/gst.js';
 
 export interface SyncQueueItem {
@@ -30,19 +34,48 @@ export interface SyncQueueItem {
   synced_at: string | null;
 }
 
+export interface SyncConflictSignal {
+  conflict: true;
+  entityType: 'STOCK' | 'PRODUCT' | 'BATCH' | 'INVOICE' | 'PAYMENT' | 'CUSTOMER' | 'DUPLICATE_TX';
+  remoteId?: string | null;
+  reason: string;
+  recommendedResolution: ConflictResolutionAction;
+  localSnapshot: Record<string, unknown>;
+  remoteSnapshot: Record<string, unknown> | null;
+}
+
+export type SyncItemOutcome =
+  | {
+      conflict?: false;
+      remoteId: string;
+      alreadyExisted: boolean;
+      stockDeductedCount?: number;
+    }
+  | SyncConflictSignal;
+
 export interface SyncTargetAdapter {
-  syncCustomer(customer: Record<string, any>): Promise<{ remoteId: string; alreadyExisted: boolean }>;
+  syncCustomer(
+    customer: Record<string, any>,
+    override?: ConflictResolutionAction
+  ): Promise<SyncItemOutcome>;
+  syncSupplier?(supplier: Record<string, any>): Promise<SyncItemOutcome>;
+  syncProduct?(product: Record<string, any>): Promise<SyncItemOutcome>;
+  syncBatch?(batch: Record<string, any>): Promise<SyncItemOutcome>;
   syncInvoice(
     invoice: Record<string, any>,
-    items: Array<Record<string, any>>
-  ): Promise<{ remoteId: string; alreadyExisted: boolean; stockDeductedCount: number }>;
+    items: Array<Record<string, any>>,
+    override?: ConflictResolutionAction
+  ): Promise<SyncItemOutcome>;
   syncPayment(
     payment: Record<string, any>,
-    allocations: Array<Record<string, any>>
-  ): Promise<{ remoteId: string; alreadyExisted: boolean }>;
+    allocations: Array<Record<string, any>>,
+    override?: ConflictResolutionAction
+  ): Promise<SyncItemOutcome>;
   syncStockAdjustment(
-    movement: Record<string, any>
-  ): Promise<{ remoteId: string; alreadyExisted: boolean }>;
+    movement: Record<string, any>,
+    override?: ConflictResolutionAction
+  ): Promise<SyncItemOutcome>;
+  syncExpense?(expense: Record<string, any>): Promise<SyncItemOutcome>;
 }
 
 export interface SyncRunResult {
@@ -51,33 +84,86 @@ export interface SyncRunResult {
   processed: number;
   synced: number;
   skippedAlreadySynced: number;
+  conflictsDetected: number;
   failed: number;
   remainingPending: number;
   errors: Array<{ queueId: string; entityType: string; entityId: string; error: string }>;
 }
 
+function parsePayloadOverride(payloadJson: string): ConflictResolutionAction | undefined {
+  try {
+    const parsed = JSON.parse(payloadJson) as { _conflictOverride?: ConflictResolutionAction };
+    return parsed._conflictOverride;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Authoritative Neon PostgreSQL sync target adapter.
+ * Authoritative Neon PostgreSQL sync target adapter with conflict detection & idempotency.
  *
  * Critical financial & inventory invariants:
  * 1. NEVER changes offline invoice numbers (SE-OFF/{FY}/0001 stays immutable).
- * 2. NEVER deducts stock twice: verifies both invoice existence AND existing SALE
- *    stock_movements by (reference_id, product_id, movement_type='SALE') inside a single PG transaction.
- * 3. NEVER inserts duplicate payments (checks idempotency_key, receipt_number, and id).
- * 4. If any step fails, PG rolls back cleanly while local SQLite preserves all pending transactions.
+ * 2. NEVER deducts stock twice: checks both invoice existence AND existing SALE stock_movements.
+ * 3. NEVER silently overwrites conflicting stock, customer, invoice, or payment records —
+ *    raises a structured conflict for explicit Owner resolution.
+ * 4. Rolls back Neon transaction cleanly on any error while preserving all local SQLite records.
  */
 export function createNeonSyncAdapter(): SyncTargetAdapter {
   return {
-    async syncCustomer(c) {
+    async syncCustomer(c, override) {
       const db = getDb();
-      const existing = await db
-        .select({ id: customers.id })
+      const existingRows = await db
+        .select()
         .from(customers)
         .where(eq(customers.id, c.id))
         .limit(1);
 
-      if (existing.length > 0) {
-        return { remoteId: existing[0].id, alreadyExisted: true };
+      if (existingRows.length > 0) {
+        const remote = existingRows[0];
+        const differs =
+          remote.customerName !== c.customer_name ||
+          (remote.mobileNumber ?? null) !== (c.mobile_number ?? null) ||
+          (remote.gstin ?? null) !== (c.gstin ?? null);
+
+        if (differs && override !== 'KEEP_LOCAL') {
+          return {
+            conflict: true,
+            entityType: 'CUSTOMER',
+            remoteId: remote.id,
+            reason: `Customer "${c.customer_name}" was modified both offline and in Neon Cloud.`,
+            recommendedResolution: 'KEEP_CLOUD',
+            localSnapshot: {
+              customerName: c.customer_name,
+              mobileNumber: c.mobile_number,
+              gstin: c.gstin,
+              billingAddress: c.billing_address,
+            },
+            remoteSnapshot: {
+              customerName: remote.customerName,
+              mobileNumber: remote.mobileNumber,
+              gstin: remote.gstin,
+              billingAddress: remote.billingAddress,
+            },
+          };
+        }
+
+        if (differs && override === 'KEEP_LOCAL') {
+          await db
+            .update(customers)
+            .set({
+              customerName: c.customer_name,
+              hospitalName: c.hospital_name ?? null,
+              doctorName: c.doctor_name ?? null,
+              mobileNumber: c.mobile_number ?? null,
+              gstin: c.gstin ?? null,
+              billingAddress: c.billing_address ?? null,
+              updatedAt: new Date(),
+            })
+            .where(eq(customers.id, c.id));
+        }
+
+        return { remoteId: remote.id, alreadyExisted: true };
       }
 
       await db.insert(customers).values({
@@ -94,7 +180,7 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
         state: c.state || 'Andhra Pradesh',
         stateCode: c.state_code || '37',
         openingBalance: String(c.opening_balance ?? '0.00'),
-        outstandingBalance: String(c.opening_balance ?? '0.00'), // Invoices/payments update balance cleanly
+        outstandingBalance: String(c.opening_balance ?? '0.00'),
         notes: c.notes ?? null,
         isActive: c.is_active !== 0,
       });
@@ -102,20 +188,134 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
       return { remoteId: c.id, alreadyExisted: false };
     },
 
-    async syncInvoice(inv, items) {
+    async syncSupplier(sup) {
+      const db = getDb();
+      const existing = await db
+        .select({ id: suppliers.id })
+        .from(suppliers)
+        .where(eq(suppliers.id, sup.id))
+        .limit(1);
+      if (existing.length > 0) return { remoteId: existing[0].id, alreadyExisted: true };
+
+      await db.insert(suppliers).values({
+        id: sup.id,
+        name: sup.name,
+        contactPerson: sup.contact_person ?? null,
+        phone: sup.phone ?? null,
+        email: sup.email ?? null,
+        address: sup.address ?? null,
+        state: sup.state || 'Andhra Pradesh',
+        stateCode: sup.state_code || '37',
+        gstin: sup.gstin ?? null,
+        notes: sup.notes ?? null,
+        isActive: sup.is_active !== 0,
+      });
+      return { remoteId: sup.id, alreadyExisted: false };
+    },
+
+    async syncProduct(prod) {
+      const db = getDb();
+      const existing = await db
+        .select({ id: products.id })
+        .from(products)
+        .where(eq(products.id, prod.id))
+        .limit(1);
+      if (existing.length > 0) return { remoteId: existing[0].id, alreadyExisted: true };
+
+      await db.insert(products).values({
+        id: prod.id,
+        name: prod.name,
+        categoryId: prod.category_id ?? null,
+        description: prod.description ?? null,
+        hsnSacCode: prod.hsn_sac_code,
+        partNumber: prod.part_number,
+        productSize: prod.product_size ?? null,
+        diameter: prod.diameter ?? null,
+        length: prod.length ?? null,
+        material: prod.material ?? null,
+        unit: prod.unit || 'Nos',
+        purchasePrice: String(prod.purchase_price ?? '0.00'),
+        sellingPrice: String(prod.selling_price ?? '0.00'),
+        gstRate: String(prod.gst_rate ?? '5.00'),
+        openingStock: Number(prod.opening_stock ?? 0),
+        currentStock: Number(prod.current_stock ?? 0),
+        minimumStockLevel: Number(prod.minimum_stock_level ?? 5),
+        defaultSupplierId: prod.default_supplier_id ?? null,
+        isActive: prod.is_active !== 0,
+      });
+      return { remoteId: prod.id, alreadyExisted: false };
+    },
+
+    async syncBatch(b) {
+      const db = getDb();
+      const existing = await db
+        .select({ id: productBatches.id })
+        .from(productBatches)
+        .where(eq(productBatches.id, b.id))
+        .limit(1);
+      if (existing.length > 0) return { remoteId: existing[0].id, alreadyExisted: true };
+
+      await db.insert(productBatches).values({
+        id: b.id,
+        productId: b.product_id,
+        batchNumber: b.batch_number,
+        supplierId: b.supplier_id ?? null,
+        purchasePrice: String(b.purchase_price ?? '0.00'),
+        sellingPrice: String(b.selling_price ?? '0.00'),
+        openingQuantity: Number(b.opening_quantity ?? 0),
+        currentQuantity: Number(b.current_quantity ?? 0),
+        manufacturingDate: b.manufacturing_date ?? null,
+        expiryDate: b.expiry_date ?? null,
+        notes: b.notes ?? null,
+      });
+      return { remoteId: b.id, alreadyExisted: false };
+    },
+
+    async syncInvoice(inv, items, override) {
       const db = getDb();
 
       return await db.transaction(async (tx) => {
-        // Idempotency guard #1: Check if exact invoice number OR UUID already synced to Neon
+        // Idempotency & conflict guard #1: check invoice_number
         const existingByNum = await tx
-          .select({ id: invoices.id })
+          .select()
           .from(invoices)
           .where(eq(invoices.invoiceNumber, inv.invoice_number))
           .limit(1);
 
         if (existingByNum.length > 0) {
+          const remote = existingByNum[0];
+          const sameInvoice =
+            remote.id === inv.id &&
+            Math.abs(Number(remote.grandTotal) - Number(inv.grand_total)) < 0.01;
+
+          if (!sameInvoice && override !== 'PRESERVE_BOTH') {
+            return {
+              conflict: true,
+              entityType: 'INVOICE',
+              remoteId: remote.id,
+              reason: `Invoice number ${inv.invoice_number} already exists on Neon Cloud with different details (Local ₹${inv.grand_total} vs Cloud ₹${remote.grandTotal}).`,
+              recommendedResolution: 'PRESERVE_BOTH',
+              localSnapshot: {
+                id: inv.id,
+                invoiceNumber: inv.invoice_number,
+                invoiceDate: inv.invoice_date,
+                buyerName: inv.buyer_name,
+                grandTotal: inv.grand_total,
+                status: inv.status,
+              },
+              remoteSnapshot: {
+                id: remote.id,
+                invoiceNumber: remote.invoiceNumber,
+                invoiceDate: remote.invoiceDate,
+                buyerName: remote.buyerName,
+                grandTotal: remote.grandTotal,
+                status: remote.status,
+              },
+            };
+          }
+
           return {
-            remoteId: existingByNum[0].id,
+            remoteId: remote.id,
             alreadyExisted: true,
             stockDeductedCount: 0,
           };
@@ -135,14 +335,13 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
           };
         }
 
-        // Preserve exact SE-OFF/{FY}/0001 invoice number, dates, GST totals & customer snapshot
         await tx.insert(invoices).values({
           id: inv.id,
           invoiceNumber: inv.invoice_number,
           invoiceType: inv.invoice_type || 'TAX_INVOICE',
           referenceInvoiceId: inv.reference_invoice_id ?? null,
           status: inv.status,
-          paymentStatus: 'UNPAID', // Payments sync separately to prevent double counting
+          paymentStatus: 'UNPAID',
           invoiceDate: inv.invoice_date,
           dueDate: inv.due_date ?? null,
           deliveryNoteNumber: inv.delivery_note_number ?? null,
@@ -219,7 +418,6 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
 
         let stockDeductedCount = 0;
 
-        // Idempotency guard #2: Only deduct stock ONCE on Neon for finalized invoices
         if (inv.status === 'FINALIZED') {
           const existingMovements = await tx
             .select({ id: stockMovements.id })
@@ -286,7 +484,6 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
             }
           }
 
-          // Update linked customer's outstanding balance
           if (inv.customer_id) {
             await tx
               .update(customers)
@@ -302,18 +499,42 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
       });
     },
 
-    async syncPayment(pay, allocs) {
+    async syncPayment(pay, allocs, override) {
       const db = getDb();
 
       return await db.transaction(async (tx) => {
         const existing = await tx
-          .select({ id: payments.id })
+          .select()
           .from(payments)
           .where(eq(payments.receiptNumber, pay.receipt_number))
           .limit(1);
 
         if (existing.length > 0) {
-          return { remoteId: existing[0].id, alreadyExisted: true };
+          const remote = existing[0];
+          const samePay =
+            remote.id === pay.id && Math.abs(Number(remote.amount) - Number(pay.amount)) < 0.01;
+          if (!samePay && override !== 'PRESERVE_BOTH') {
+            return {
+              conflict: true,
+              entityType: 'PAYMENT',
+              remoteId: remote.id,
+              reason: `Payment receipt ${pay.receipt_number} exists on Neon Cloud with different amount (Local ₹${pay.amount} vs Cloud ₹${remote.amount}).`,
+              recommendedResolution: 'PRESERVE_BOTH',
+              localSnapshot: {
+                id: pay.id,
+                receiptNumber: pay.receipt_number,
+                amount: pay.amount,
+                paymentMethod: pay.payment_method,
+              },
+              remoteSnapshot: {
+                id: remote.id,
+                receiptNumber: remote.receiptNumber,
+                amount: remote.amount,
+                paymentMethod: remote.paymentMethod,
+              },
+            };
+          }
+          return { remoteId: remote.id, alreadyExisted: true };
         }
 
         await tx.insert(payments).values({
@@ -373,7 +594,7 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
       });
     },
 
-    async syncStockAdjustment(mov) {
+    async syncStockAdjustment(mov, override) {
       const db = getDb();
 
       return await db.transaction(async (tx) => {
@@ -397,8 +618,37 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
         }
 
         const delta = Number(mov.quantity_change);
-        const prevStock = prod.currentStock;
-        const nextStock = prevStock + delta;
+        const expectedPrev = Number(mov.previous_stock);
+        const cloudStock = prod.currentStock;
+
+        // Detect concurrent Online + Offline stock change before modifying Neon stock
+        if (cloudStock !== expectedPrev && override !== 'APPLY_DELTA' && override !== 'KEEP_LOCAL') {
+          return {
+            conflict: true,
+            entityType: 'STOCK',
+            remoteId: prod.id,
+            reason: `Stock for "${prod.name}" (${prod.partNumber}) changed online (Cloud: ${cloudStock}) while offline adjustment expected baseline ${expectedPrev} (Delta: ${delta >= 0 ? `+${delta}` : delta}).`,
+            recommendedResolution: 'APPLY_DELTA',
+            localSnapshot: {
+              productId: prod.id,
+              productName: prod.name,
+              partNumber: prod.partNumber,
+              expectedPreviousStock: expectedPrev,
+              offlineDelta: delta,
+              localNewStock: Number(mov.new_stock),
+              reason: mov.reason,
+            },
+            remoteSnapshot: {
+              productId: prod.id,
+              productName: prod.name,
+              partNumber: prod.partNumber,
+              currentStock: cloudStock,
+              projectedAfterDelta: cloudStock + delta,
+            },
+          };
+        }
+
+        const nextStock = override === 'KEEP_LOCAL' ? Number(mov.new_stock) : cloudStock + delta;
 
         if (mov.batch_id) {
           const [batch] = await tx
@@ -427,40 +677,64 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
           productId: mov.product_id,
           batchId: mov.batch_id ?? null,
           movementType: mov.movement_type,
-          quantityChange: delta,
-          previousStock: prevStock,
+          quantityChange: nextStock - cloudStock,
+          previousStock: cloudStock,
           newStock: nextStock,
           referenceType: mov.reference_type ?? 'MANUAL',
           referenceId: mov.reference_id ?? null,
           reason: `[Offline Sync] ${mov.reason}`,
-          allowNegativeOverride: mov.allow_negative_override === 1,
+          allowNegativeOverride: nextStock < 0 || mov.allow_negative_override === 1,
           createdBy: mov.created_by ?? null,
         });
 
         return { remoteId: mov.id, alreadyExisted: false };
       });
     },
+
+    async syncExpense(ex) {
+      const db = getDb();
+      const existing = await db
+        .select({ id: expenses.id })
+        .from(expenses)
+        .where(eq(expenses.id, ex.id))
+        .limit(1);
+      if (existing.length > 0) return { remoteId: existing[0].id, alreadyExisted: true };
+
+      await db.insert(expenses).values({
+        id: ex.id,
+        expenseDate: ex.expense_date,
+        category: ex.category,
+        description: ex.description ?? null,
+        amount: String(ex.amount),
+        paymentMethod: ex.payment_method ?? 'CASH',
+        referenceNumber: ex.reference_number ?? null,
+      });
+      return { remoteId: ex.id, alreadyExisted: false };
+    },
   };
 }
 
 /**
- * Processes pending/failed entries from SQLite sync_queue in FIFO order.
+ * Processes pending/failed entries from SQLite sync_queue in strict FIFO order.
  *
  * Guarantees:
  * - Never changes finalized SE-OFF/{FY}/0001 invoice numbers.
  * - Never double-deducts stock on retry or duplicate sync.
+ * - Detects concurrent conflicts cleanly into sync_conflicts for explicit Owner resolution.
  * - Preserves ALL pending local transactions if sync fails midway.
  */
 export async function syncPendingTransactions(options?: {
   dbPath?: string;
   retryFailed?: boolean;
   adapter?: SyncTargetAdapter;
+  triggerSource?: 'manual' | 'auto_reconnect' | 'test';
 }): Promise<SyncRunResult> {
   const startedAt = new Date().toISOString();
   const dbPath = options?.dbPath ?? offlineRuntime.getDbPathOverride();
   const { sqlite } = openOfflineDb(dbPath);
   const adapter = options?.adapter ?? createNeonSyncAdapter();
   const retryFailed = options?.retryFailed ?? true;
+  const triggerSource = options?.triggerSource ?? 'manual';
 
   if (offlineRuntime.isSyncing()) {
     throw new Error('Synchronization is already in progress.');
@@ -471,6 +745,7 @@ export async function syncPendingTransactions(options?: {
   let processed = 0;
   let synced = 0;
   let skippedAlreadySynced = 0;
+  let conflictsDetected = 0;
   let failed = 0;
   const errors: SyncRunResult['errors'] = [];
 
@@ -494,9 +769,41 @@ export async function syncPendingTransactions(options?: {
       `UPDATE sync_queue SET status = 'FAILED', last_error = ?, updated_at = ? WHERE id = ?`
     );
 
+    const handleOutcome = (
+      q: SyncQueueItem,
+      outcome: SyncItemOutcome,
+      onSynced: (remoteId: string, nowIso: string) => void
+    ) => {
+      const now = new Date().toISOString();
+      if (outcome.conflict) {
+        recordSyncConflict(sqlite, {
+          queueId: q.id,
+          entityType: outcome.entityType,
+          localId: q.entity_id,
+          remoteId: outcome.remoteId ?? null,
+          conflictReason: outcome.reason,
+          recommendedResolution: outcome.recommendedResolution,
+          localSnapshot: outcome.localSnapshot,
+          remoteSnapshot: outcome.remoteSnapshot,
+        });
+        conflictsDetected += 1;
+        return;
+      }
+
+      const finish = sqlite.transaction(() => {
+        onSynced(outcome.remoteId, now);
+        markSynced.run(now, now, q.id);
+      });
+      finish.immediate();
+
+      synced += 1;
+      if (outcome.alreadyExisted) skippedAlreadySynced += 1;
+    };
+
     for (const q of queueItems) {
       processed += 1;
       const now = new Date().toISOString();
+      const override = parsePayloadOverride(q.payload_json);
       markInProgress.run(now, q.id);
 
       try {
@@ -505,92 +812,113 @@ export async function syncPendingTransactions(options?: {
             .prepare(`SELECT * FROM customers WHERE id = ?`)
             .get(q.entity_id) as Record<string, any> | undefined;
           if (!cust) throw new Error(`Local customer ${q.entity_id} missing`);
-
-          const res = await adapter.syncCustomer(cust);
-          sqlite
-            .prepare(`UPDATE customers SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
-            .run(now, cust.id);
-          markSynced.run(now, now, q.id);
-          synced += 1;
-          if (res.alreadyExisted) skippedAlreadySynced += 1;
+          const res = await adapter.syncCustomer(cust, override);
+          handleOutcome(q, res, (_remoteId, ts) => {
+            sqlite
+              .prepare(`UPDATE customers SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+              .run(ts, cust.id);
+          });
+        } else if (q.entity_type === 'SUPPLIER' && adapter.syncSupplier) {
+          const sup = sqlite
+            .prepare(`SELECT * FROM suppliers WHERE id = ?`)
+            .get(q.entity_id) as Record<string, any> | undefined;
+          if (!sup) throw new Error(`Local supplier ${q.entity_id} missing`);
+          const res = await adapter.syncSupplier(sup);
+          handleOutcome(q, res, (_remoteId, ts) => {
+            sqlite
+              .prepare(`UPDATE suppliers SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+              .run(ts, sup.id);
+          });
+        } else if (q.entity_type === 'PRODUCT' && adapter.syncProduct) {
+          const prod = sqlite
+            .prepare(`SELECT * FROM products WHERE id = ?`)
+            .get(q.entity_id) as Record<string, any> | undefined;
+          if (!prod) throw new Error(`Local product ${q.entity_id} missing`);
+          const res = await adapter.syncProduct(prod);
+          handleOutcome(q, res, (_remoteId, ts) => {
+            sqlite
+              .prepare(`UPDATE products SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+              .run(ts, prod.id);
+          });
+        } else if (q.entity_type === 'BATCH' && adapter.syncBatch) {
+          const batch = sqlite
+            .prepare(`SELECT * FROM product_batches WHERE id = ?`)
+            .get(q.entity_id) as Record<string, any> | undefined;
+          if (!batch) throw new Error(`Local batch ${q.entity_id} missing`);
+          const res = await adapter.syncBatch(batch);
+          handleOutcome(q, res, (_remoteId, ts) => {
+            sqlite
+              .prepare(`UPDATE product_batches SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+              .run(ts, batch.id);
+          });
         } else if (q.entity_type === 'INVOICE_FINALIZE' || q.entity_type === 'INVOICE_DRAFT') {
           const inv = sqlite
             .prepare(`SELECT * FROM invoices WHERE id = ?`)
             .get(q.entity_id) as Record<string, any> | undefined;
           if (!inv) throw new Error(`Local invoice ${q.entity_id} missing`);
-
           const items = sqlite
             .prepare(`SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY serial_number ASC`)
             .all(inv.id) as Array<Record<string, any>>;
 
-          const res = await adapter.syncInvoice(inv, items);
-
-          const finishLocal = sqlite.transaction(() => {
+          const res = await adapter.syncInvoice(inv, items, override);
+          handleOutcome(q, res, (remoteId, ts) => {
             sqlite
               .prepare(
                 `UPDATE invoices SET sync_status = 'SYNCED', remote_id = ?, updated_at = ? WHERE id = ?`
               )
-              .run(res.remoteId, now, inv.id);
+              .run(remoteId, ts, inv.id);
             sqlite
               .prepare(
                 `UPDATE stock_movements SET sync_status = 'SYNCED' WHERE reference_type = 'INVOICE' AND reference_id = ?`
               )
               .run(inv.id);
-            markSynced.run(now, now, q.id);
           });
-          finishLocal.immediate();
-
-          synced += 1;
-          if (res.alreadyExisted) skippedAlreadySynced += 1;
         } else if (q.entity_type === 'PAYMENT') {
           const pay = sqlite
             .prepare(`SELECT * FROM payments WHERE id = ?`)
             .get(q.entity_id) as Record<string, any> | undefined;
           if (!pay) throw new Error(`Local payment ${q.entity_id} missing`);
-
           const allocs = sqlite
             .prepare(`SELECT * FROM payment_allocations WHERE payment_id = ?`)
             .all(pay.id) as Array<Record<string, any>>;
 
-          const res = await adapter.syncPayment(pay, allocs);
-
-          const finishPay = sqlite.transaction(() => {
+          const res = await adapter.syncPayment(pay, allocs, override);
+          handleOutcome(q, res, (remoteId, ts) => {
             sqlite
               .prepare(
                 `UPDATE payments SET sync_status = 'SYNCED', remote_id = ?, updated_at = ? WHERE id = ?`
               )
-              .run(res.remoteId, now, pay.id);
-            markSynced.run(now, now, q.id);
+              .run(remoteId, ts, pay.id);
           });
-          finishPay.immediate();
-
-          synced += 1;
-          if (res.alreadyExisted) skippedAlreadySynced += 1;
         } else if (q.entity_type === 'STOCK_ADJUSTMENT') {
           const mov = sqlite
             .prepare(`SELECT * FROM stock_movements WHERE id = ?`)
             .get(q.entity_id) as Record<string, any> | undefined;
           if (!mov) throw new Error(`Local stock movement ${q.entity_id} missing`);
 
-          const res = await adapter.syncStockAdjustment(mov);
-
-          const finishMov = sqlite.transaction(() => {
+          const res = await adapter.syncStockAdjustment(mov, override);
+          handleOutcome(q, res, () => {
             sqlite
               .prepare(`UPDATE stock_movements SET sync_status = 'SYNCED' WHERE id = ?`)
               .run(mov.id);
-            markSynced.run(now, now, q.id);
           });
-          finishMov.immediate();
-
-          synced += 1;
-          if (res.alreadyExisted) skippedAlreadySynced += 1;
+        } else if (q.entity_type === 'EXPENSE' && adapter.syncExpense) {
+          const ex = sqlite
+            .prepare(`SELECT * FROM expenses WHERE id = ?`)
+            .get(q.entity_id) as Record<string, any> | undefined;
+          if (!ex) throw new Error(`Local expense ${q.entity_id} missing`);
+          const res = await adapter.syncExpense(ex);
+          handleOutcome(q, res, (_remoteId, ts) => {
+            sqlite
+              .prepare(`UPDATE expenses SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+              .run(ts, ex.id);
+          });
         } else {
           markSynced.run(now, now, q.id);
           synced += 1;
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        // CRITICAL: Preserve ALL local business records untouched; mark only queue status FAILED for safe retry
         markFailed.run(message, new Date().toISOString(), q.id);
         failed += 1;
         errors.push({
@@ -624,12 +952,35 @@ export async function syncPendingTransactions(options?: {
       offlineRuntime.recordSyncFailure(firstErr);
     }
 
+    if (processed > 0) {
+      sqlite
+        .prepare(
+          `INSERT INTO audit_logs (id, action, entity_type, details_json, created_at)
+           VALUES (?, ?, 'SYNC_ENGINE', ?, ?)`
+        )
+        .run(
+          crypto.randomUUID(),
+          failed === 0 ? 'SYNC_COMPLETED' : 'SYNC_PARTIAL_FAILURE',
+          JSON.stringify({
+            triggerSource,
+            processed,
+            synced,
+            skippedAlreadySynced,
+            conflictsDetected,
+            failed,
+            remainingPending,
+          }),
+          finishedAt
+        );
+    }
+
     return {
       startedAt,
       finishedAt,
       processed,
       synced,
       skippedAlreadySynced,
+      conflictsDetected,
       failed,
       remainingPending,
       errors,
@@ -643,7 +994,13 @@ export function listSyncQueueEntries(sqlite: Database.Database, limit = 50): Syn
   return sqlite
     .prepare(
       `SELECT * FROM sync_queue
-       ORDER BY CASE status WHEN 'FAILED' THEN 0 WHEN 'PENDING' THEN 1 WHEN 'IN_PROGRESS' THEN 2 ELSE 3 END,
+       ORDER BY CASE status
+                  WHEN 'CONFLICT' THEN 0
+                  WHEN 'FAILED' THEN 1
+                  WHEN 'PENDING' THEN 2
+                  WHEN 'IN_PROGRESS' THEN 3
+                  ELSE 4
+                END,
                 created_at DESC
        LIMIT ?`
     )

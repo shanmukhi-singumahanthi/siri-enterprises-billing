@@ -18,6 +18,7 @@ export interface RuntimeStatus {
   lastSyncAt: string | null;
   lastSyncError: string | null;
   offlineSeriesPreview: string;
+  autoSyncEnabled?: boolean;
 }
 
 export interface SyncQueueEntry {

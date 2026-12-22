@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Wifi,
   WifiOff,
@@ -9,6 +10,7 @@ import {
   X,
   CheckCircle2,
   DownloadCloud,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useRuntime, type SyncQueueEntry } from '@/context/RuntimeContext';
 
@@ -220,6 +222,15 @@ export function SyncStatusBadge() {
                     <RefreshCw className="h-3.5 w-3.5" />
                   </button>
                 </div>
+
+                <Link
+                  to="/settings?tab=offline"
+                  onClick={() => setPanelOpen(false)}
+                  className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-navy-900/20 bg-navy-900/5 px-3 py-2 text-xs font-semibold text-navy-900 hover:bg-navy-900/10"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  Conflicts ({status.openConflictCount}), Numbering &amp; Local Backups
+                </Link>
 
                 <div className="mt-3 border-t border-slate-100 pt-3">
                   <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500">

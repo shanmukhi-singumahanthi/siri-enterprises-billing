@@ -1,4 +1,5 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Building2,
   Landmark,
@@ -15,9 +16,11 @@ import {
   AlertCircle,
   Lock,
   History,
+  WifiOff,
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
+import { OfflineManagementPanel } from '@/components/OfflineManagementPanel';
 import { INDIAN_STATES } from '@shared/types';
 
 interface CompanySettingsData {
@@ -74,11 +77,27 @@ interface AuditLogRow {
   createdAt: string;
 }
 
-type TabKey = 'company' | 'billing' | 'categories' | 'backup' | 'security';
+type TabKey = 'company' | 'billing' | 'categories' | 'offline' | 'backup' | 'security';
 
 export function SettingsPage() {
   const { user, refreshStatus } = useAuth();
-  const [activeTab, setActiveTab] = useState<TabKey>('company');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = (searchParams.get('tab') as TabKey) || 'company';
+  const [activeTab, setActiveTab] = useState<TabKey>(
+    ['company', 'billing', 'categories', 'offline', 'backup', 'security'].includes(initialTab)
+      ? initialTab
+      : 'company'
+  );
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab') as TabKey | null;
+    if (
+      paramTab &&
+      ['company', 'billing', 'categories', 'offline', 'backup', 'security'].includes(paramTab)
+    ) {
+      setActiveTab(paramTab);
+    }
+  }, [searchParams]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -331,7 +350,8 @@ export function SettingsPage() {
     { key: 'company', label: 'Company & Branding', icon: Building2 },
     { key: 'billing', label: 'Bank, GST & Invoice', icon: Landmark },
     { key: 'categories', label: 'Categories', icon: Tags },
-    { key: 'backup', label: 'Backup & Restore', icon: DatabaseBackup },
+    { key: 'offline', label: 'Offline, Sync & Local Backups', icon: WifiOff },
+    { key: 'backup', label: 'Cloud Backup & Restore', icon: DatabaseBackup },
     { key: 'security', label: 'Owner Security', icon: ShieldCheck },
   ];
 
@@ -353,6 +373,7 @@ export function SettingsPage() {
             type="button"
             onClick={() => {
               setActiveTab(key);
+              setSearchParams(key === 'company' ? {} : { tab: key });
               setFeedback(null);
             }}
             className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${
@@ -383,6 +404,8 @@ export function SettingsPage() {
           <span>{feedback.text}</span>
         </div>
       )}
+
+      {activeTab === 'offline' && <OfflineManagementPanel />}
 
       {(activeTab === 'company' || activeTab === 'billing') && (
         <form onSubmit={handleSaveSettings} className="space-y-6">
