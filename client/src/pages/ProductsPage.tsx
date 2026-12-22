@@ -1239,6 +1239,33 @@ export function ProductsPage() {
                           >
                             Edit
                           </button>
+                          {b.currentQuantity === 0 && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!confirm(`Delete unused batch "${b.batchNumber}"?`)) return;
+                                setModalError(null);
+                                try {
+                                  await apiRequest(
+                                    `/api/products/${batchProduct.id}/batches/${b.id}`,
+                                    { method: 'DELETE' }
+                                  );
+                                  const refreshed = await apiRequest<{ product: ProductRow }>(
+                                    `/api/products/${batchProduct.id}`
+                                  );
+                                  setBatchProduct(refreshed.product);
+                                  await fetchProducts(page);
+                                } catch (err) {
+                                  setModalError(
+                                    err instanceof Error ? err.message : 'Unable to delete batch.'
+                                  );
+                                }
+                              }}
+                              className="rounded border border-red-200 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                            >
+                              Delete
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}

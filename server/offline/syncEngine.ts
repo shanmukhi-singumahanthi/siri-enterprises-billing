@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import {
+  companySettings,
   customers,
   expenses,
   invoiceItems,
@@ -10,7 +11,10 @@ import {
   paymentAllocations,
   payments,
   productBatches,
+  productCategories,
   products,
+  purchaseItems,
+  purchases,
   stockMovements,
   suppliers,
 } from '../db/schema.js';
@@ -56,26 +60,43 @@ export type SyncItemOutcome =
 export interface SyncTargetAdapter {
   syncCustomer(
     customer: Record<string, any>,
-    override?: ConflictResolutionAction
+    override?: ConflictResolutionAction,
+    operation?: string
   ): Promise<SyncItemOutcome>;
-  syncSupplier?(supplier: Record<string, any>): Promise<SyncItemOutcome>;
-  syncProduct?(product: Record<string, any>): Promise<SyncItemOutcome>;
-  syncBatch?(batch: Record<string, any>): Promise<SyncItemOutcome>;
+  syncSupplier?(supplier: Record<string, any>, operation?: string): Promise<SyncItemOutcome>;
+  syncCategory?(category: Record<string, any>, operation?: string): Promise<SyncItemOutcome>;
+  syncCompanySettings?(settings: Record<string, any>): Promise<SyncItemOutcome>;
+  syncProduct?(
+    product: Record<string, any>,
+    override?: ConflictResolutionAction,
+    operation?: string
+  ): Promise<SyncItemOutcome>;
+  syncBatch?(batch: Record<string, any>, operation?: string): Promise<SyncItemOutcome>;
+  syncPurchase?(
+    purchase: Record<string, any>,
+    items: Array<Record<string, any>>,
+    operation?: string
+  ): Promise<SyncItemOutcome>;
+  syncPurchaseCancel?(purchase: Record<string, any>): Promise<SyncItemOutcome>;
   syncInvoice(
     invoice: Record<string, any>,
     items: Array<Record<string, any>>,
     override?: ConflictResolutionAction
   ): Promise<SyncItemOutcome>;
+  syncInvoiceCancel?(invoice: Record<string, any>): Promise<SyncItemOutcome>;
+  syncInvoiceMetadata?(invoice: Record<string, any>): Promise<SyncItemOutcome>;
   syncPayment(
     payment: Record<string, any>,
     allocations: Array<Record<string, any>>,
     override?: ConflictResolutionAction
   ): Promise<SyncItemOutcome>;
+  syncPaymentUpdate?(payment: Record<string, any>): Promise<SyncItemOutcome>;
+  syncPaymentReverse?(payment: Record<string, any>): Promise<SyncItemOutcome>;
   syncStockAdjustment(
     movement: Record<string, any>,
     override?: ConflictResolutionAction
   ): Promise<SyncItemOutcome>;
-  syncExpense?(expense: Record<string, any>): Promise<SyncItemOutcome>;
+  syncExpense?(expense: Record<string, any>, operation?: string): Promise<SyncItemOutcome>;
 }
 
 export interface SyncRunResult {
@@ -111,8 +132,12 @@ function parsePayloadOverride(payloadJson: string): ConflictResolutionAction | u
  */
 export function createNeonSyncAdapter(): SyncTargetAdapter {
   return {
-    async syncCustomer(c, override) {
+    async syncCustomer(c, override, operation = 'CREATE') {
       const db = getDb();
+      if (operation === 'DELETE') {
+        await db.delete(customers).where(eq(customers.id, c.id));
+        return { remoteId: c.id, alreadyExisted: false };
+      }
       const existingRows = await db
         .select()
         .from(customers)
@@ -126,7 +151,7 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
           (remote.mobileNumber ?? null) !== (c.mobile_number ?? null) ||
           (remote.gstin ?? null) !== (c.gstin ?? null);
 
-        if (differs && override !== 'KEEP_LOCAL') {
+        if (differs && override !== 'KEEP_LOCAL' && operation !== 'UPDATE') {
           return {
             conflict: true,
             entityType: 'CUSTOMER',
@@ -148,16 +173,23 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
           };
         }
 
-        if (differs && override === 'KEEP_LOCAL') {
+        if (differs || operation === 'UPDATE') {
           await db
             .update(customers)
             .set({
               customerName: c.customer_name,
               hospitalName: c.hospital_name ?? null,
               doctorName: c.doctor_name ?? null,
+              contactPerson: c.contact_person ?? null,
               mobileNumber: c.mobile_number ?? null,
+              email: c.email ?? null,
               gstin: c.gstin ?? null,
               billingAddress: c.billing_address ?? null,
+              shippingAddress: c.shipping_address ?? null,
+              state: c.state || 'Andhra Pradesh',
+              stateCode: c.state_code || '37',
+              notes: c.notes ?? null,
+              isActive: c.is_active !== 0,
               updatedAt: new Date(),
             })
             .where(eq(customers.id, c.id));
@@ -188,14 +220,38 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
       return { remoteId: c.id, alreadyExisted: false };
     },
 
-    async syncSupplier(sup) {
+    async syncSupplier(sup, operation = 'CREATE') {
       const db = getDb();
+      if (operation === 'DELETE') {
+        await db.delete(suppliers).where(eq(suppliers.id, sup.id));
+        return { remoteId: sup.id, alreadyExisted: false };
+      }
       const existing = await db
         .select({ id: suppliers.id })
         .from(suppliers)
         .where(eq(suppliers.id, sup.id))
         .limit(1);
-      if (existing.length > 0) return { remoteId: existing[0].id, alreadyExisted: true };
+      if (existing.length > 0) {
+        if (operation === 'UPDATE') {
+          await db
+            .update(suppliers)
+            .set({
+              name: sup.name,
+              contactPerson: sup.contact_person ?? null,
+              phone: sup.phone ?? null,
+              email: sup.email ?? null,
+              address: sup.address ?? null,
+              state: sup.state || 'Andhra Pradesh',
+              stateCode: sup.state_code || '37',
+              gstin: sup.gstin ?? null,
+              notes: sup.notes ?? null,
+              isActive: sup.is_active !== 0,
+              updatedAt: new Date(),
+            })
+            .where(eq(suppliers.id, sup.id));
+        }
+        return { remoteId: existing[0].id, alreadyExisted: true };
+      }
 
       await db.insert(suppliers).values({
         id: sup.id,
@@ -213,14 +269,131 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
       return { remoteId: sup.id, alreadyExisted: false };
     },
 
-    async syncProduct(prod) {
+    async syncCategory(cat, operation = 'CREATE') {
       const db = getDb();
+      if (operation === 'DELETE') {
+        await db.delete(productCategories).where(eq(productCategories.id, cat.id));
+        return { remoteId: cat.id, alreadyExisted: false };
+      }
       const existing = await db
-        .select({ id: products.id })
-        .from(products)
-        .where(eq(products.id, prod.id))
+        .select({ id: productCategories.id })
+        .from(productCategories)
+        .where(eq(productCategories.id, cat.id))
         .limit(1);
-      if (existing.length > 0) return { remoteId: existing[0].id, alreadyExisted: true };
+      if (existing.length > 0) {
+        if (operation === 'UPDATE') {
+          await db
+            .update(productCategories)
+            .set({ name: cat.name, description: cat.description ?? null, updatedAt: new Date() })
+            .where(eq(productCategories.id, cat.id));
+        }
+        return { remoteId: existing[0].id, alreadyExisted: true };
+      }
+      await db.insert(productCategories).values({
+        id: cat.id,
+        name: cat.name,
+        description: cat.description ?? null,
+        isActive: cat.is_active !== 0,
+      });
+      return { remoteId: cat.id, alreadyExisted: false };
+    },
+
+    async syncCompanySettings(s) {
+      const db = getDb();
+      await db
+        .update(companySettings)
+        .set({
+          companyName: s.company_name,
+          tagline: s.tagline,
+          partnerBrand: s.partner_brand,
+          ownerName: s.owner_name,
+          businessCategory: s.business_category,
+          addressLine1: s.address_line_1,
+          city: s.city,
+          district: s.district,
+          state: s.state,
+          stateCode: s.state_code,
+          pincode: s.pincode,
+          country: s.country,
+          phonePrimary: s.phone_primary,
+          phoneSecondary: s.phone_secondary ?? null,
+          emailPrimary: s.email_primary,
+          emailSecondary: s.email_secondary ?? null,
+          gstin: s.gstin,
+          msmeNumber: s.msme_number,
+          logoUrl: s.logo_url ?? null,
+          partnerLogoUrl: s.partner_logo_url ?? null,
+          bankName: s.bank_name ?? null,
+          bankBranch: s.bank_branch ?? null,
+          bankAccountNumber: s.bank_account_number ?? null,
+          bankIfsc: s.bank_ifsc ?? null,
+          bankAccountHolder: s.bank_account_holder ?? null,
+          upiId: s.upi_id ?? null,
+          invoicePrefix: s.invoice_prefix,
+          invoiceNumberFormat: s.invoice_number_format,
+          defaultPaymentTerms: s.default_payment_terms,
+          defaultGstRate: String(s.default_gst_rate),
+          defaultLowStockThreshold: Number(s.default_low_stock_threshold),
+          invoiceDeclaration: s.invoice_declaration,
+          invoiceTerms: s.invoice_terms,
+          availableUnits: JSON.parse(s.available_units_json || '["Nos"]'),
+          gstRates: JSON.parse(s.gst_rates_json || '[0,5,12,18,28]'),
+          updatedAt: new Date(),
+        })
+        .where(eq(companySettings.id, Number(s.id)));
+      return { remoteId: String(s.id), alreadyExisted: true };
+    },
+
+    async syncProduct(prod, override, operation = 'CREATE') {
+      const db = getDb();
+      if (operation === 'DELETE') {
+        await db.delete(products).where(eq(products.id, prod.id));
+        return { remoteId: prod.id, alreadyExisted: false };
+      }
+      const existing = await db.select().from(products).where(eq(products.id, prod.id)).limit(1);
+      if (existing.length > 0) {
+        const remote = existing[0];
+        if (operation === 'UPDATE') {
+          if (
+            prod._previousSellingPrice &&
+            Number(remote.sellingPrice) !== Number(prod._previousSellingPrice) &&
+            override !== 'KEEP_LOCAL'
+          ) {
+            return {
+              conflict: true,
+              entityType: 'PRODUCT',
+              remoteId: remote.id,
+              reason: `Product "${prod.name}" selling price changed online (Cloud ₹${remote.sellingPrice}) while edited offline (Local ₹${prod.selling_price}).`,
+              recommendedResolution: 'KEEP_CLOUD',
+              localSnapshot: { name: prod.name, sellingPrice: prod.selling_price, purchasePrice: prod.purchase_price },
+              remoteSnapshot: { name: remote.name, sellingPrice: remote.sellingPrice, purchasePrice: remote.purchasePrice },
+            };
+          }
+          await db
+            .update(products)
+            .set({
+              name: prod.name,
+              categoryId: prod.category_id ?? null,
+              description: prod.description ?? null,
+              hsnSacCode: prod.hsn_sac_code,
+              partNumber: prod.part_number,
+              productSize: prod.product_size ?? null,
+              diameter: prod.diameter ?? null,
+              length: prod.length ?? null,
+              material: prod.material ?? null,
+              unit: prod.unit || 'Nos',
+              purchasePrice: String(prod.purchase_price ?? '0.00'),
+              sellingPrice: String(prod.selling_price ?? '0.00'),
+              gstRate: String(prod.gst_rate ?? '5.00'),
+              minimumStockLevel: Number(prod.minimum_stock_level ?? 5),
+              defaultSupplierId: prod.default_supplier_id ?? null,
+              isActive: prod.is_active !== 0,
+              updatedAt: new Date(),
+            })
+            .where(eq(products.id, prod.id));
+        }
+        return { remoteId: remote.id, alreadyExisted: true };
+      }
 
       await db.insert(products).values({
         id: prod.id,
@@ -246,14 +419,34 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
       return { remoteId: prod.id, alreadyExisted: false };
     },
 
-    async syncBatch(b) {
+    async syncBatch(b, operation = 'CREATE') {
       const db = getDb();
+      if (operation === 'DELETE') {
+        await db.delete(productBatches).where(eq(productBatches.id, b.id));
+        return { remoteId: b.id, alreadyExisted: false };
+      }
       const existing = await db
         .select({ id: productBatches.id })
         .from(productBatches)
         .where(eq(productBatches.id, b.id))
         .limit(1);
-      if (existing.length > 0) return { remoteId: existing[0].id, alreadyExisted: true };
+      if (existing.length > 0) {
+        if (operation === 'UPDATE') {
+          await db
+            .update(productBatches)
+            .set({
+              batchNumber: b.batch_number,
+              purchasePrice: String(b.purchase_price ?? '0.00'),
+              sellingPrice: String(b.selling_price ?? '0.00'),
+              manufacturingDate: b.manufacturing_date ?? null,
+              expiryDate: b.expiry_date ?? null,
+              notes: b.notes ?? null,
+              updatedAt: new Date(),
+            })
+            .where(eq(productBatches.id, b.id));
+        }
+        return { remoteId: existing[0].id, alreadyExisted: true };
+      }
 
       await db.insert(productBatches).values({
         id: b.id,
@@ -269,6 +462,281 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
         notes: b.notes ?? null,
       });
       return { remoteId: b.id, alreadyExisted: false };
+    },
+
+    async syncPurchase(pur, items, operation = 'CREATE') {
+      const db = getDb();
+      return await db.transaction(async (tx) => {
+        const existing = await tx
+          .select({ id: purchases.id })
+          .from(purchases)
+          .where(eq(purchases.id, pur.id))
+          .limit(1);
+
+        if (existing.length > 0) {
+          if (operation === 'UPDATE') {
+            await tx
+              .update(purchases)
+              .set({
+                purchaseInvoiceNumber: pur.purchase_invoice_number,
+                purchaseDate: pur.purchase_date,
+                paymentStatus: pur.payment_status,
+                paidAmount: String(pur.paid_amount),
+                notes: pur.notes ?? null,
+                updatedAt: new Date(),
+              })
+              .where(eq(purchases.id, pur.id));
+          }
+          return { remoteId: existing[0].id, alreadyExisted: true };
+        }
+
+        await tx.insert(purchases).values({
+          id: pur.id,
+          purchaseInvoiceNumber: pur.purchase_invoice_number,
+          supplierId: pur.supplier_id,
+          purchaseDate: pur.purchase_date,
+          status: pur.status || 'CONFIRMED',
+          paymentStatus: pur.payment_status || 'UNPAID',
+          taxType: pur.tax_type || 'INTRA_STATE',
+          subtotal: String(pur.subtotal),
+          taxableAmount: String(pur.taxable_amount),
+          cgstAmount: String(pur.cgst_amount),
+          sgstAmount: String(pur.sgst_amount),
+          igstAmount: String(pur.igst_amount),
+          totalTax: String(pur.total_tax),
+          grandTotal: String(pur.grand_total),
+          paidAmount: String(pur.paid_amount),
+          notes: pur.notes ?? null,
+        });
+
+        const existingMov = await tx
+          .select({ id: stockMovements.id })
+          .from(stockMovements)
+          .where(
+            and(
+              eq(stockMovements.referenceType, 'PURCHASE'),
+              eq(stockMovements.referenceId, pur.id),
+              eq(stockMovements.movementType, 'PURCHASE')
+            )
+          )
+          .limit(1);
+
+        for (const it of items) {
+          await tx.insert(purchaseItems).values({
+            id: it.id,
+            purchaseId: pur.id,
+            productId: it.product_id,
+            batchId: it.batch_id ?? null,
+            batchNumber: it.batch_number,
+            expiryDate: it.expiry_date ?? null,
+            quantity: Number(it.quantity),
+            purchasePrice: String(it.purchase_price),
+            gstRate: String(it.gst_rate),
+            taxableAmount: String(it.taxable_amount),
+            taxAmount: String(it.tax_amount),
+            totalAmount: String(it.total_amount),
+          });
+
+          if (existingMov.length === 0 && pur.status === 'CONFIRMED') {
+            const [prod] = await tx.select().from(products).where(eq(products.id, it.product_id)).limit(1);
+            if (!prod) continue;
+            const qty = Number(it.quantity);
+            const nextStock = prod.currentStock + qty;
+            if (it.batch_id) {
+              const [b] = await tx.select().from(productBatches).where(eq(productBatches.id, it.batch_id)).limit(1);
+              if (b) {
+                await tx
+                  .update(productBatches)
+                  .set({ currentQuantity: b.currentQuantity + qty, updatedAt: new Date() })
+                  .where(eq(productBatches.id, b.id));
+              } else {
+                await tx.insert(productBatches).values({
+                  id: it.batch_id,
+                  productId: prod.id,
+                  batchNumber: it.batch_number,
+                  supplierId: pur.supplier_id,
+                  purchasePrice: String(it.purchase_price),
+                  sellingPrice: prod.sellingPrice,
+                  openingQuantity: qty,
+                  currentQuantity: qty,
+                  expiryDate: it.expiry_date ?? null,
+                });
+              }
+            }
+            await tx.update(products).set({ currentStock: nextStock, updatedAt: new Date() }).where(eq(products.id, prod.id));
+            await tx.insert(stockMovements).values({
+              productId: prod.id,
+              batchId: it.batch_id ?? null,
+              movementType: 'PURCHASE',
+              quantityChange: qty,
+              previousStock: prod.currentStock,
+              newStock: nextStock,
+              referenceType: 'PURCHASE',
+              referenceId: pur.id,
+              reason: `Synced Offline Purchase #${pur.purchase_invoice_number}`,
+            });
+          }
+        }
+        return { remoteId: pur.id, alreadyExisted: false };
+      });
+    },
+
+    async syncPurchaseCancel(pur) {
+      const db = getDb();
+      return await db.transaction(async (tx) => {
+        const [existing] = await tx.select().from(purchases).where(eq(purchases.id, pur.id)).limit(1);
+        if (!existing || existing.status === 'CANCELLED') {
+          return { remoteId: pur.id, alreadyExisted: true };
+        }
+        const items = await tx.select().from(purchaseItems).where(eq(purchaseItems.purchaseId, pur.id));
+        for (const it of items) {
+          const [prod] = await tx.select().from(products).where(eq(products.id, it.productId)).limit(1);
+          if (!prod) continue;
+          const nextStock = Math.max(0, prod.currentStock - it.quantity);
+          if (it.batchId) {
+            await tx
+              .update(productBatches)
+              .set({ currentQuantity: sql`GREATEST(0, ${productBatches.currentQuantity} - ${it.quantity})`, updatedAt: new Date() })
+              .where(eq(productBatches.id, it.batchId));
+          }
+          await tx.update(products).set({ currentStock: nextStock, updatedAt: new Date() }).where(eq(products.id, prod.id));
+          await tx.insert(stockMovements).values({
+            productId: prod.id,
+            batchId: it.batchId ?? null,
+            movementType: 'PURCHASE_CANCEL',
+            quantityChange: -it.quantity,
+            previousStock: prod.currentStock,
+            newStock: nextStock,
+            referenceType: 'PURCHASE',
+            referenceId: pur.id,
+            reason: `Synced Cancelled Purchase #${pur.purchase_invoice_number}`,
+          });
+        }
+        await tx.update(purchases).set({ status: 'CANCELLED', updatedAt: new Date() }).where(eq(purchases.id, pur.id));
+        return { remoteId: pur.id, alreadyExisted: false };
+      });
+    },
+
+    async syncInvoiceCancel(inv) {
+      const db = getDb();
+      return await db.transaction(async (tx) => {
+        const [existing] = await tx.select().from(invoices).where(eq(invoices.id, inv.id)).limit(1);
+        if (!existing || existing.status === 'CANCELLED') {
+          return { remoteId: inv.id, alreadyExisted: true };
+        }
+        const items = await tx.select().from(invoiceItems).where(eq(invoiceItems.invoiceId, inv.id));
+        for (const it of items) {
+          if (!it.productId) continue;
+          const [prod] = await tx.select().from(products).where(eq(products.id, it.productId)).limit(1);
+          if (!prod) continue;
+          const nextStock = prod.currentStock + it.quantity;
+          if (it.batchId) {
+            await tx
+              .update(productBatches)
+              .set({ currentQuantity: sql`${productBatches.currentQuantity} + ${it.quantity}`, updatedAt: new Date() })
+              .where(eq(productBatches.id, it.batchId));
+          }
+          await tx.update(products).set({ currentStock: nextStock, updatedAt: new Date() }).where(eq(products.id, prod.id));
+          await tx.insert(stockMovements).values({
+            productId: prod.id,
+            batchId: it.batchId ?? null,
+            movementType: 'INVOICE_CANCEL',
+            quantityChange: it.quantity,
+            previousStock: prod.currentStock,
+            newStock: nextStock,
+            referenceType: 'INVOICE',
+            referenceId: inv.id,
+            reason: `Synced Cancelled Invoice ${inv.invoice_number}`,
+          });
+        }
+        if (existing.customerId) {
+          await tx
+            .update(customers)
+            .set({
+              outstandingBalance: sql`GREATEST(0, (${customers.outstandingBalance}::numeric - ${Number(existing.grandTotal)}))::numeric(14,2)`,
+              updatedAt: new Date(),
+            })
+            .where(eq(customers.id, existing.customerId));
+        }
+        await tx
+          .update(invoices)
+          .set({
+            status: 'CANCELLED',
+            cancelledAt: inv.cancelled_at ? new Date(inv.cancelled_at) : new Date(),
+            cancellationReason: inv.cancellation_reason ?? null,
+            balanceDue: '0.00',
+            updatedAt: new Date(),
+          })
+          .where(eq(invoices.id, inv.id));
+        return { remoteId: inv.id, alreadyExisted: false };
+      });
+    },
+
+    async syncInvoiceMetadata(inv) {
+      const db = getDb();
+      await db
+        .update(invoices)
+        .set({
+          dueDate: inv.due_date ?? null,
+          dispatchDocNumber: inv.dispatch_doc_number ?? null,
+          dispatchThrough: inv.dispatch_through ?? null,
+          destination: inv.destination ?? null,
+          termsOfDelivery: inv.terms_of_delivery ?? null,
+          paymentTerms: inv.payment_terms ?? null,
+          notes: inv.notes ?? null,
+          updatedAt: new Date(),
+        })
+        .where(eq(invoices.id, inv.id));
+      return { remoteId: inv.id, alreadyExisted: true };
+    },
+
+    async syncPaymentUpdate(pay) {
+      const db = getDb();
+      await db
+        .update(payments)
+        .set({
+          paymentDate: pay.payment_date,
+          paymentMethod: pay.payment_method,
+          referenceNumber: pay.reference_number ?? null,
+          remarks: pay.remarks ?? null,
+          updatedAt: new Date(),
+        })
+        .where(eq(payments.id, pay.id));
+      return { remoteId: pay.id, alreadyExisted: true };
+    },
+
+    async syncPaymentReverse(pay) {
+      const db = getDb();
+      return await db.transaction(async (tx) => {
+        const [existing] = await tx.select().from(payments).where(eq(payments.id, pay.id)).limit(1);
+        if (!existing || existing.status === 'REVERSED') {
+          return { remoteId: pay.id, alreadyExisted: true };
+        }
+        const allocs = await tx.select().from(paymentAllocations).where(eq(paymentAllocations.paymentId, pay.id));
+        for (const al of allocs) {
+          const [inv] = await tx.select().from(invoices).where(eq(invoices.id, al.invoiceId)).limit(1);
+          if (!inv) continue;
+          const nextPaid = round2(Math.max(0, Number(inv.paidAmount) - Number(al.allocatedAmount)));
+          const nextBal = round2(Math.max(0, Number(inv.grandTotal) - nextPaid));
+          const nextStatus = nextBal <= 0.009 ? 'PAID' : nextPaid > 0.009 ? 'PARTIALLY_PAID' : 'UNPAID';
+          await tx
+            .update(invoices)
+            .set({ paidAmount: nextPaid.toFixed(2), balanceDue: nextBal.toFixed(2), paymentStatus: nextStatus, updatedAt: new Date() })
+            .where(eq(invoices.id, inv.id));
+        }
+        await tx
+          .update(customers)
+          .set({
+            outstandingBalance: sql`(${customers.outstandingBalance}::numeric + ${Number(existing.amount)})::numeric(14,2)`,
+            updatedAt: new Date(),
+          })
+          .where(eq(customers.id, existing.customerId));
+        await tx
+          .update(payments)
+          .set({ status: 'REVERSED', remarks: pay.remarks ?? existing.remarks, updatedAt: new Date() })
+          .where(eq(payments.id, pay.id));
+        return { remoteId: pay.id, alreadyExisted: false };
+      });
     },
 
     async syncInvoice(inv, items, override) {
@@ -691,14 +1159,34 @@ export function createNeonSyncAdapter(): SyncTargetAdapter {
       });
     },
 
-    async syncExpense(ex) {
+    async syncExpense(ex, operation = 'CREATE') {
       const db = getDb();
+      if (operation === 'DELETE') {
+        await db.delete(expenses).where(eq(expenses.id, ex.id));
+        return { remoteId: ex.id, alreadyExisted: false };
+      }
       const existing = await db
         .select({ id: expenses.id })
         .from(expenses)
         .where(eq(expenses.id, ex.id))
         .limit(1);
-      if (existing.length > 0) return { remoteId: existing[0].id, alreadyExisted: true };
+      if (existing.length > 0) {
+        if (operation === 'UPDATE') {
+          await db
+            .update(expenses)
+            .set({
+              expenseDate: ex.expense_date,
+              category: ex.category,
+              description: ex.description ?? null,
+              amount: String(ex.amount),
+              paymentMethod: ex.payment_method ?? 'CASH',
+              referenceNumber: ex.reference_number ?? null,
+              updatedAt: new Date(),
+            })
+            .where(eq(expenses.id, ex.id));
+        }
+        return { remoteId: existing[0].id, alreadyExisted: true };
+      }
 
       await db.insert(expenses).values({
         id: ex.id,
@@ -800,6 +1288,21 @@ export async function syncPendingTransactions(options?: {
       if (outcome.alreadyExisted) skippedAlreadySynced += 1;
     };
 
+    const hasQueuedDelete = (entityType: string, entityId: string): boolean => {
+      const row = sqlite
+        .prepare(
+          `SELECT 1 FROM sync_queue WHERE entity_type = ? AND entity_id = ? AND operation = 'DELETE' LIMIT 1`
+        )
+        .get(entityType, entityId);
+      return Boolean(row);
+    };
+
+    const skipSuperseded = (queueId: string, ts: string) => {
+      markSynced.run(ts, ts, queueId);
+      synced += 1;
+      skippedAlreadySynced += 1;
+    };
+
     for (const q of queueItems) {
       processed += 1;
       const now = new Date().toISOString();
@@ -808,48 +1311,196 @@ export async function syncPendingTransactions(options?: {
 
       try {
         if (q.entity_type === 'CUSTOMER') {
-          const cust = sqlite
-            .prepare(`SELECT * FROM customers WHERE id = ?`)
-            .get(q.entity_id) as Record<string, any> | undefined;
-          if (!cust) throw new Error(`Local customer ${q.entity_id} missing`);
-          const res = await adapter.syncCustomer(cust, override);
+          const cust =
+            q.operation === 'DELETE'
+              ? { id: q.entity_id }
+              : (sqlite.prepare(`SELECT * FROM customers WHERE id = ?`).get(q.entity_id) as
+                  | Record<string, any>
+                  | undefined);
+          if (!cust) {
+            if (hasQueuedDelete('CUSTOMER', q.entity_id)) {
+              skipSuperseded(q.id, now);
+              continue;
+            }
+            throw new Error(`Local customer ${q.entity_id} missing`);
+          }
+          const res = await adapter.syncCustomer(cust, override, q.operation);
           handleOutcome(q, res, (_remoteId, ts) => {
-            sqlite
-              .prepare(`UPDATE customers SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
-              .run(ts, cust.id);
+            if (q.operation !== 'DELETE') {
+              sqlite
+                .prepare(`UPDATE customers SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+                .run(ts, cust.id);
+            }
           });
         } else if (q.entity_type === 'SUPPLIER' && adapter.syncSupplier) {
-          const sup = sqlite
-            .prepare(`SELECT * FROM suppliers WHERE id = ?`)
-            .get(q.entity_id) as Record<string, any> | undefined;
-          if (!sup) throw new Error(`Local supplier ${q.entity_id} missing`);
-          const res = await adapter.syncSupplier(sup);
+          const sup =
+            q.operation === 'DELETE'
+              ? { id: q.entity_id }
+              : (sqlite.prepare(`SELECT * FROM suppliers WHERE id = ?`).get(q.entity_id) as
+                  | Record<string, any>
+                  | undefined);
+          if (!sup) {
+            if (hasQueuedDelete('SUPPLIER', q.entity_id)) {
+              skipSuperseded(q.id, now);
+              continue;
+            }
+            throw new Error(`Local supplier ${q.entity_id} missing`);
+          }
+          const res = await adapter.syncSupplier(sup, q.operation);
           handleOutcome(q, res, (_remoteId, ts) => {
-            sqlite
-              .prepare(`UPDATE suppliers SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
-              .run(ts, sup.id);
+            if (q.operation !== 'DELETE') {
+              sqlite
+                .prepare(`UPDATE suppliers SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+                .run(ts, sup.id);
+            }
           });
+        } else if (q.entity_type === 'CATEGORY' && adapter.syncCategory) {
+          const cat =
+            q.operation === 'DELETE'
+              ? { id: q.entity_id }
+              : (sqlite.prepare(`SELECT * FROM product_categories WHERE id = ?`).get(q.entity_id) as
+                  | Record<string, any>
+                  | undefined);
+          if (!cat) {
+            if (hasQueuedDelete('CATEGORY', q.entity_id)) {
+              skipSuperseded(q.id, now);
+              continue;
+            }
+            throw new Error(`Local category ${q.entity_id} missing`);
+          }
+          const res = await adapter.syncCategory(cat, q.operation);
+          handleOutcome(q, res, () => undefined);
+        } else if (q.entity_type === 'COMPANY_SETTINGS' && adapter.syncCompanySettings) {
+          const settingsRow = sqlite
+            .prepare(`SELECT * FROM company_settings WHERE id = ?`)
+            .get(Number(q.entity_id)) as Record<string, any> | undefined;
+          if (!settingsRow) throw new Error(`Local company_settings missing`);
+          const res = await adapter.syncCompanySettings(settingsRow);
+          handleOutcome(q, res, () => undefined);
         } else if (q.entity_type === 'PRODUCT' && adapter.syncProduct) {
-          const prod = sqlite
-            .prepare(`SELECT * FROM products WHERE id = ?`)
-            .get(q.entity_id) as Record<string, any> | undefined;
-          if (!prod) throw new Error(`Local product ${q.entity_id} missing`);
-          const res = await adapter.syncProduct(prod);
+          const prod =
+            q.operation === 'DELETE'
+              ? { id: q.entity_id }
+              : (sqlite.prepare(`SELECT * FROM products WHERE id = ?`).get(q.entity_id) as
+                  | Record<string, any>
+                  | undefined);
+          if (!prod) {
+            if (hasQueuedDelete('PRODUCT', q.entity_id)) {
+              skipSuperseded(q.id, now);
+              continue;
+            }
+            throw new Error(`Local product ${q.entity_id} missing`);
+          }
+          let prevPrice: string | undefined;
+          try {
+            prevPrice = (JSON.parse(q.payload_json) as { previousSellingPrice?: string })
+              .previousSellingPrice;
+          } catch {
+            // ignore
+          }
+          const res = await adapter.syncProduct(
+            { ...prod, _previousSellingPrice: prevPrice },
+            override,
+            q.operation
+          );
           handleOutcome(q, res, (_remoteId, ts) => {
-            sqlite
-              .prepare(`UPDATE products SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
-              .run(ts, prod.id);
+            if (q.operation !== 'DELETE') {
+              sqlite
+                .prepare(`UPDATE products SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+                .run(ts, prod.id);
+            }
           });
         } else if (q.entity_type === 'BATCH' && adapter.syncBatch) {
-          const batch = sqlite
-            .prepare(`SELECT * FROM product_batches WHERE id = ?`)
+          const batch =
+            q.operation === 'DELETE'
+              ? { id: q.entity_id }
+              : (sqlite.prepare(`SELECT * FROM product_batches WHERE id = ?`).get(q.entity_id) as
+                  | Record<string, any>
+                  | undefined);
+          if (!batch) {
+            if (hasQueuedDelete('BATCH', q.entity_id)) {
+              skipSuperseded(q.id, now);
+              continue;
+            }
+            throw new Error(`Local batch ${q.entity_id} missing`);
+          }
+          const res = await adapter.syncBatch(batch, q.operation);
+          handleOutcome(q, res, (_remoteId, ts) => {
+            if (q.operation !== 'DELETE') {
+              sqlite
+                .prepare(`UPDATE product_batches SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+                .run(ts, batch.id);
+            }
+          });
+        } else if (q.entity_type === 'PURCHASE' && adapter.syncPurchase) {
+          const pur = sqlite
+            .prepare(`SELECT * FROM purchases WHERE id = ?`)
             .get(q.entity_id) as Record<string, any> | undefined;
-          if (!batch) throw new Error(`Local batch ${q.entity_id} missing`);
-          const res = await adapter.syncBatch(batch);
+          if (!pur) throw new Error(`Local purchase ${q.entity_id} missing`);
+          const items = sqlite
+            .prepare(`SELECT * FROM purchase_items WHERE purchase_id = ?`)
+            .all(pur.id) as Array<Record<string, any>>;
+          const res = await adapter.syncPurchase(pur, items, q.operation);
           handleOutcome(q, res, (_remoteId, ts) => {
             sqlite
-              .prepare(`UPDATE product_batches SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
-              .run(ts, batch.id);
+              .prepare(`UPDATE purchases SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+              .run(ts, pur.id);
+            sqlite
+              .prepare(
+                `UPDATE stock_movements SET sync_status = 'SYNCED' WHERE reference_type = 'PURCHASE' AND reference_id = ?`
+              )
+              .run(pur.id);
+          });
+        } else if (q.entity_type === 'PURCHASE_CANCEL' && adapter.syncPurchaseCancel) {
+          const pur = sqlite
+            .prepare(`SELECT * FROM purchases WHERE id = ?`)
+            .get(q.entity_id) as Record<string, any> | undefined;
+          if (!pur) throw new Error(`Local purchase ${q.entity_id} missing`);
+          const res = await adapter.syncPurchaseCancel(pur);
+          handleOutcome(q, res, (_remoteId, ts) => {
+            sqlite
+              .prepare(`UPDATE purchases SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+              .run(ts, pur.id);
+          });
+        } else if (q.entity_type === 'INVOICE_CANCEL' && adapter.syncInvoiceCancel) {
+          const inv = sqlite
+            .prepare(`SELECT * FROM invoices WHERE id = ?`)
+            .get(q.entity_id) as Record<string, any> | undefined;
+          if (!inv) throw new Error(`Local invoice ${q.entity_id} missing`);
+          const res = await adapter.syncInvoiceCancel(inv);
+          handleOutcome(q, res, (_remoteId, ts) => {
+            sqlite
+              .prepare(`UPDATE invoices SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+              .run(ts, inv.id);
+          });
+        } else if (q.entity_type === 'INVOICE_METADATA' && adapter.syncInvoiceMetadata) {
+          const inv = sqlite
+            .prepare(`SELECT * FROM invoices WHERE id = ?`)
+            .get(q.entity_id) as Record<string, any> | undefined;
+          if (!inv) throw new Error(`Local invoice ${q.entity_id} missing`);
+          const res = await adapter.syncInvoiceMetadata(inv);
+          handleOutcome(q, res, () => undefined);
+        } else if (q.entity_type === 'PAYMENT_UPDATE' && adapter.syncPaymentUpdate) {
+          const pay = sqlite
+            .prepare(`SELECT * FROM payments WHERE id = ?`)
+            .get(q.entity_id) as Record<string, any> | undefined;
+          if (!pay) throw new Error(`Local payment ${q.entity_id} missing`);
+          const res = await adapter.syncPaymentUpdate(pay);
+          handleOutcome(q, res, (_remoteId, ts) => {
+            sqlite
+              .prepare(`UPDATE payments SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+              .run(ts, pay.id);
+          });
+        } else if (q.entity_type === 'PAYMENT_REVERSE' && adapter.syncPaymentReverse) {
+          const pay = sqlite
+            .prepare(`SELECT * FROM payments WHERE id = ?`)
+            .get(q.entity_id) as Record<string, any> | undefined;
+          if (!pay) throw new Error(`Local payment ${q.entity_id} missing`);
+          const res = await adapter.syncPaymentReverse(pay);
+          handleOutcome(q, res, (_remoteId, ts) => {
+            sqlite
+              .prepare(`UPDATE payments SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+              .run(ts, pay.id);
           });
         } else if (q.entity_type === 'INVOICE_FINALIZE' || q.entity_type === 'INVOICE_DRAFT') {
           const inv = sqlite
@@ -903,15 +1554,26 @@ export async function syncPendingTransactions(options?: {
               .run(mov.id);
           });
         } else if (q.entity_type === 'EXPENSE' && adapter.syncExpense) {
-          const ex = sqlite
-            .prepare(`SELECT * FROM expenses WHERE id = ?`)
-            .get(q.entity_id) as Record<string, any> | undefined;
-          if (!ex) throw new Error(`Local expense ${q.entity_id} missing`);
-          const res = await adapter.syncExpense(ex);
+          const ex =
+            q.operation === 'DELETE'
+              ? { id: q.entity_id }
+              : (sqlite.prepare(`SELECT * FROM expenses WHERE id = ?`).get(q.entity_id) as
+                  | Record<string, any>
+                  | undefined);
+          if (!ex) {
+            if (hasQueuedDelete('EXPENSE', q.entity_id)) {
+              skipSuperseded(q.id, now);
+              continue;
+            }
+            throw new Error(`Local expense ${q.entity_id} missing`);
+          }
+          const res = await adapter.syncExpense(ex, q.operation);
           handleOutcome(q, res, (_remoteId, ts) => {
-            sqlite
-              .prepare(`UPDATE expenses SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
-              .run(ts, ex.id);
+            if (q.operation !== 'DELETE') {
+              sqlite
+                .prepare(`UPDATE expenses SET sync_status = 'SYNCED', updated_at = ? WHERE id = ?`)
+                .run(ts, ex.id);
+            }
           });
         } else {
           markSynced.run(now, now, q.id);

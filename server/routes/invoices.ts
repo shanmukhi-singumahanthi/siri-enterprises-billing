@@ -1410,3 +1410,150 @@ invoicesRouter.patch(
     });
   })
 );
+
+const debitNoteSchema = z.object({
+  reason: z.string().trim().min(3, 'Reason for debit note is required').max(500),
+  items: z.array(invoiceItemInputSchema).min(1),
+});
+
+/**
+ * POST /api/invoices/:id/debit-note
+ * Issues an official GST Debit Note (DN/{FY}/{SEQ}) against a finalized TAX_INVOICE
+ * for upward rate/tax adjustments without silently altering the original finalized invoice.
+ */
+invoicesRouter.post(
+  '/:id/debit-note',
+  asyncHandler(async (req, res) => {
+    const data = debitNoteSchema.parse(req.body);
+    const db = getDb();
+
+    const created = await db.transaction(async (tx) => {
+      const [original] = await tx
+        .select()
+        .from(invoices)
+        .where(eq(invoices.id, req.params.id))
+        .limit(1);
+
+      if (!original) throw new AppError(404, 'Original invoice not found.', 'NOT_FOUND');
+      if (original.status !== 'FINALIZED' || original.invoiceType !== 'TAX_INVOICE') {
+        throw new AppError(
+          400,
+          'Debit notes can only be issued against finalized tax invoices.',
+          'INVALID_INVOICE_FOR_DEBIT_NOTE'
+        );
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      const { invoiceNumber: dnNumber, settings } = await getNextInvoiceNumber(tx, today, 'DN');
+
+      const totals = calculateInvoiceTotals(
+        data.items.map((it) => ({
+          quantity: it.quantity,
+          rate: it.rate,
+          discountPercent: it.discountPercent,
+          discountAmount: it.discountAmount,
+          gstRate: it.gstRate,
+        })),
+        settings.stateCode,
+        original.placeOfSupplyStateCode
+      );
+
+      const [dn] = await tx
+        .insert(invoices)
+        .values({
+          invoiceNumber: dnNumber,
+          invoiceType: 'DEBIT_NOTE',
+          referenceInvoiceId: original.id,
+          status: 'FINALIZED',
+          paymentStatus: 'UNPAID',
+          invoiceDate: today,
+          customerId: original.customerId,
+          buyerName: original.buyerName,
+          hospitalName: original.hospitalName,
+          doctorName: original.doctorName,
+          buyerPhone: original.buyerPhone,
+          buyerEmail: original.buyerEmail,
+          buyerGstin: original.buyerGstin,
+          billingAddress: original.billingAddress,
+          shippingAddress: original.shippingAddress,
+          placeOfSupplyState: original.placeOfSupplyState,
+          placeOfSupplyStateCode: original.placeOfSupplyStateCode,
+          taxType: totals.taxType,
+          subtotal: totals.subtotal.toFixed(2),
+          totalDiscount: totals.totalDiscount.toFixed(2),
+          taxableAmount: totals.taxableAmount.toFixed(2),
+          cgstAmount: totals.cgstAmount.toFixed(2),
+          sgstAmount: totals.sgstAmount.toFixed(2),
+          igstAmount: totals.igstAmount.toFixed(2),
+          totalTax: totals.totalTax.toFixed(2),
+          roundOff: totals.roundOff.toFixed(2),
+          grandTotal: totals.grandTotal.toFixed(2),
+          paidAmount: '0.00',
+          balanceDue: totals.grandTotal.toFixed(2),
+          amountInWords: totals.amountInWords,
+          notes: `Debit Note against ${original.invoiceNumber}: ${data.reason}`,
+          finalizedAt: new Date(),
+          createdBy: req.owner!.id,
+        })
+        .returning();
+
+      for (let i = 0; i < data.items.length; i++) {
+        const it = data.items[i];
+        const calc = totals.lines[i];
+        await tx.insert(invoiceItems).values({
+          invoiceId: dn.id,
+          serialNumber: i + 1,
+          productId: it.productId || null,
+          batchId: it.batchId || null,
+          productName: it.productName,
+          description: it.description || null,
+          hsnSacCode: it.hsnSacCode,
+          partNumber: it.partNumber || null,
+          productSize: it.productSize || null,
+          batchNumber: it.batchNumber || null,
+          unit: it.unit,
+          quantity: calc.quantity,
+          rate: calc.rate.toFixed(2),
+          purchaseCostSnapshot: '0.00',
+          discountPercent: calc.discountPercent.toFixed(2),
+          discountAmount: calc.discountAmount.toFixed(2),
+          taxableAmount: calc.taxableAmount.toFixed(2),
+          gstRate: calc.gstRate.toFixed(2),
+          cgstRate: calc.cgstRate.toFixed(2),
+          cgstAmount: calc.cgstAmount.toFixed(2),
+          sgstRate: calc.sgstRate.toFixed(2),
+          sgstAmount: calc.sgstAmount.toFixed(2),
+          igstRate: calc.igstRate.toFixed(2),
+          igstAmount: calc.igstAmount.toFixed(2),
+          totalAmount: calc.totalAmount.toFixed(2),
+        });
+      }
+
+      if (original.customerId) {
+        await tx
+          .update(customers)
+          .set({
+            outstandingBalance: sql`(${customers.outstandingBalance}::numeric + ${totals.grandTotal})::numeric(14,2)`,
+            updatedAt: new Date(),
+          })
+          .where(eq(customers.id, original.customerId));
+      }
+
+      return dn;
+    });
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'DEBIT_NOTE_CREATED',
+      entityType: 'INVOICE',
+      entityId: created.id,
+      details: { debitNoteNumber: created.invoiceNumber, referenceInvoiceId: req.params.id, reason: data.reason },
+      req,
+    });
+
+    res.status(201).json({
+      message: `Debit Note ${created.invoiceNumber} issued successfully.`,
+      invoice: created,
+    });
+  })
+);

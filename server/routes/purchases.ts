@@ -14,6 +14,7 @@ import {
 import { requireOwner } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../utils/audit.js';
+import { toCsvString } from '../utils/csv.js';
 import { calculateInvoiceTotals } from '../utils/gst.js';
 import { SIRI_COMPANY_DEFAULTS } from '../../shared/types.js';
 
@@ -45,6 +46,16 @@ const createPurchaseSchema = z.object({
 const updatePurchasePaymentSchema = z.object({
   paymentStatus: z.enum(['UNPAID', 'PARTIALLY_PAID', 'PAID']),
   paidAmount: z.coerce.number().min(0),
+});
+
+const updatePurchaseSchema = z.object({
+  purchaseInvoiceNumber: z.string().trim().min(1).max(80).optional(),
+  purchaseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  paymentStatus: z.enum(['UNPAID', 'PARTIALLY_PAID', 'PAID']).optional(),
+  paidAmount: z.coerce.number().min(0).optional(),
+  notes: z.string().trim().max(1500).nullable().optional(),
+  invoicePdfUrl: z.string().max(5_000_000).nullable().optional(),
+  invoicePdfName: z.string().max(255).nullable().optional(),
 });
 
 purchasesRouter.get(
@@ -96,6 +107,66 @@ purchasesRouter.get(
       .limit(200);
 
     res.json({ purchases: rows });
+  })
+);
+
+purchasesRouter.get(
+  '/export',
+  asyncHandler(async (_req, res) => {
+    const db = getDb();
+    const rows = await db
+      .select({
+        purchaseInvoiceNumber: purchases.purchaseInvoiceNumber,
+        purchaseDate: purchases.purchaseDate,
+        supplierName: suppliers.name,
+        supplierGstin: suppliers.gstin,
+        status: purchases.status,
+        paymentStatus: purchases.paymentStatus,
+        taxableAmount: purchases.taxableAmount,
+        totalTax: purchases.totalTax,
+        grandTotal: purchases.grandTotal,
+        paidAmount: purchases.paidAmount,
+        notes: purchases.notes,
+      })
+      .from(purchases)
+      .innerJoin(suppliers, eq(purchases.supplierId, suppliers.id))
+      .orderBy(desc(purchases.purchaseDate), desc(purchases.createdAt));
+
+    const csv = toCsvString(
+      [
+        'Purchase Bill #',
+        'Date',
+        'Supplier',
+        'Supplier GSTIN',
+        'Status',
+        'Payment Status',
+        'Taxable (INR)',
+        'Total GST (INR)',
+        'Grand Total (INR)',
+        'Paid (INR)',
+        'Notes',
+      ],
+      rows.map((r) => [
+        r.purchaseInvoiceNumber,
+        r.purchaseDate,
+        r.supplierName,
+        r.supplierGstin || '',
+        r.status,
+        r.paymentStatus,
+        r.taxableAmount,
+        r.totalTax,
+        r.grandTotal,
+        r.paidAmount,
+        r.notes || '',
+      ])
+    );
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="siri-purchases-${new Date().toISOString().slice(0, 10)}.csv"`
+    );
+    res.send(csv);
   })
 );
 
@@ -378,6 +449,64 @@ purchasesRouter.patch(
       .returning();
 
     res.json({ purchase: updated });
+  })
+);
+
+purchasesRouter.put(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const data = updatePurchaseSchema.parse(req.body);
+    const db = getDb();
+
+    const [existing] = await db
+      .select()
+      .from(purchases)
+      .where(eq(purchases.id, req.params.id))
+      .limit(1);
+
+    if (!existing) throw new AppError(404, 'Purchase not found.', 'NOT_FOUND');
+    if (existing.status === 'CANCELLED') {
+      throw new AppError(400, 'Cancelled purchases cannot be edited.', 'PURCHASE_CANCELLED');
+    }
+
+    const total = Number(existing.grandTotal);
+    const nextPayStatus = data.paymentStatus ?? existing.paymentStatus;
+    let nextPaid = data.paidAmount !== undefined ? data.paidAmount : Number(existing.paidAmount);
+    if (nextPayStatus === 'PAID') nextPaid = total;
+    else if (nextPayStatus === 'UNPAID') nextPaid = 0;
+    else nextPaid = Math.min(total, Math.max(0, nextPaid));
+
+    const [updated] = await db
+      .update(purchases)
+      .set({
+        purchaseInvoiceNumber: data.purchaseInvoiceNumber ?? existing.purchaseInvoiceNumber,
+        purchaseDate: data.purchaseDate ?? existing.purchaseDate,
+        paymentStatus: nextPayStatus,
+        paidAmount: nextPaid.toFixed(2),
+        notes: data.notes !== undefined ? data.notes || null : existing.notes,
+        invoicePdfUrl:
+          data.invoicePdfUrl !== undefined ? data.invoicePdfUrl : existing.invoicePdfUrl,
+        invoicePdfName:
+          data.invoicePdfName !== undefined ? data.invoicePdfName : existing.invoicePdfName,
+        updatedAt: new Date(),
+      })
+      .where(eq(purchases.id, existing.id))
+      .returning();
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'PURCHASE_UPDATED',
+      entityType: 'PURCHASE',
+      entityId: updated.id,
+      details: {
+        purchaseInvoiceNumber: updated.purchaseInvoiceNumber,
+        paymentStatus: updated.paymentStatus,
+        paidAmount: updated.paidAmount,
+      },
+      req,
+    });
+
+    res.json({ message: 'Purchase entry updated successfully.', purchase: updated });
   })
 );
 

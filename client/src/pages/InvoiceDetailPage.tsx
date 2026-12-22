@@ -12,6 +12,7 @@ import {
   Loader2,
   AlertCircle,
   FileMinus2,
+  FilePlus2,
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { formatDateIN, formatINR } from '@/lib/format';
@@ -253,6 +254,52 @@ export function InvoiceDetailPage() {
     }
   }
 
+  async function handleDebitNote() {
+    if (!id || !data) return;
+    const reason = prompt(
+      'Enter reason for issuing a Debit Note (upward rate/tax adjustment) against this finalized invoice:'
+    );
+    if (!reason || reason.trim().length < 3) return;
+    const amountRaw = prompt('Enter taxable adjustment amount (INR) to add on Debit Note:');
+    const adjAmount = Number(amountRaw);
+    if (!amountRaw || !Number.isFinite(adjAmount) || adjAmount <= 0) return;
+    const firstItem = data.items[0];
+    setActionBusy(true);
+    setError(null);
+    try {
+      const res = await apiRequest<{ invoice: { id: string } }>(
+        `/api/invoices/${id}/debit-note`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            reason: reason.trim(),
+            items: [
+              {
+                productId: firstItem?.productId ?? null,
+                batchId: null,
+                productName: `Debit Note Adjustment (${firstItem?.productName || data.invoice.invoiceNumber})`,
+                description: reason.trim(),
+                hsnSacCode: firstItem?.hsnSacCode || '90211000',
+                partNumber: firstItem?.partNumber ?? null,
+                unit: 'Nos',
+                quantity: 1,
+                rate: adjAmount,
+                discountPercent: 0,
+                discountAmount: 0,
+                gstRate: Number(firstItem?.gstRate ?? 5),
+              },
+            ],
+          }),
+        }
+      );
+      navigate(`/invoices/${res.invoice.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create debit note.');
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
   async function handleFullCreditNote() {
     if (!id || !data) return;
     const reason = prompt('Enter reason for issuing a Credit Note against this finalized invoice:');
@@ -469,6 +516,15 @@ export function InvoiceDetailPage() {
               >
                 <FileMinus2 className="h-3.5 w-3.5" />
                 Credit Note
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => void handleDebitNote()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+                Debit Note
               </button>
               <button
                 type="button"

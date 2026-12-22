@@ -912,3 +912,59 @@ productsRouter.patch(
     res.json({ message: 'Batch updated successfully.', batch: updated });
   })
 );
+
+/**
+ * DELETE /api/products/:id/batches/:batchId
+ * Safely deletes a batch ONLY when stock is 0 and no invoice/purchase references it.
+ */
+productsRouter.delete(
+  '/:id/batches/:batchId',
+  asyncHandler(async (req, res) => {
+    const db = getDb();
+    const { id: productId, batchId } = req.params;
+
+    const [batch] = await db
+      .select()
+      .from(productBatches)
+      .where(and(eq(productBatches.id, batchId), eq(productBatches.productId, productId)))
+      .limit(1);
+
+    if (!batch) {
+      throw new AppError(404, 'Batch not found for this product.', 'NOT_FOUND');
+    }
+
+    if (batch.currentQuantity !== 0) {
+      throw new AppError(
+        400,
+        `Cannot delete batch "${batch.batchNumber}" while ${batch.currentQuantity} unit(s) remain in stock. Adjust stock to 0 first.`,
+        'BATCH_HAS_STOCK'
+      );
+    }
+
+    const [invRef, purRef] = await Promise.all([
+      db.select({ id: invoiceItems.id }).from(invoiceItems).where(eq(invoiceItems.batchId, batchId)).limit(1),
+      db.select({ id: purchaseItems.id }).from(purchaseItems).where(eq(purchaseItems.batchId, batchId)).limit(1),
+    ]);
+
+    if (invRef.length > 0 || purRef.length > 0) {
+      throw new AppError(
+        409,
+        `Batch "${batch.batchNumber}" is referenced by historical invoices or purchases and cannot be deleted.`,
+        'BATCH_IN_USE'
+      );
+    }
+
+    await db.delete(productBatches).where(eq(productBatches.id, batchId));
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'BATCH_DELETED',
+      entityType: 'PRODUCT_BATCH',
+      entityId: batchId,
+      details: { productId, batchNumber: batch.batchNumber },
+      req,
+    });
+
+    res.json({ message: `Batch "${batch.batchNumber}" deleted.` });
+  })
+);

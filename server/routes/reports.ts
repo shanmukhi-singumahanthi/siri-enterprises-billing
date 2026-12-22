@@ -1094,6 +1094,53 @@ reportsRouter.post('/expenses', async (req, res, next) => {
   }
 });
 
+reportsRouter.put('/expenses/:id', async (req, res, next) => {
+  try {
+    const db = getDb();
+    const parsed = createExpenseSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(
+        400,
+        'Invalid expense details.',
+        'VALIDATION_ERROR',
+        parsed.error.flatten().fieldErrors
+      );
+    }
+
+    const d = parsed.data;
+    const [updated] = await db
+      .update(expenses)
+      .set({
+        expenseDate: d.expenseDate,
+        category: d.category,
+        description: d.description || null,
+        amount: round2(d.amount).toFixed(2),
+        paymentMethod: d.paymentMethod,
+        referenceNumber: d.referenceNumber || null,
+        updatedAt: new Date(),
+      })
+      .where(eq(expenses.id, req.params.id))
+      .returning();
+
+    if (!updated) {
+      throw new AppError(404, 'Expense not found.', 'EXPENSE_NOT_FOUND');
+    }
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'EXPENSE_UPDATED',
+      entityType: 'expense',
+      entityId: updated.id,
+      details: { category: updated.category, amount: updated.amount, date: updated.expenseDate },
+      req,
+    });
+
+    res.json({ message: 'Operating expense updated.', expense: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
 reportsRouter.delete('/expenses/:id', async (req, res, next) => {
   try {
     const db = getDb();

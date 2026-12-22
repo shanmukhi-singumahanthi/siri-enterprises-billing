@@ -393,3 +393,38 @@ export function reserveNextOfflineReceiptNumber(
 
   return candidate;
 }
+
+/**
+ * Atomically reserves the next offline Credit Note (CN-OFF/{FY}/0001) or Debit Note (DN-OFF/{FY}/0001) number.
+ * Must be called inside an active BEGIN IMMEDIATE SQLite transaction.
+ */
+export function reserveNextOfflineNoteNumber(
+  sqlite: Database.Database,
+  prefix: 'CN-OFF' | 'DN-OFF',
+  noteDate: string
+): string {
+  const fy = getIndianFinancialYear(noteDate);
+  const seqKey = `offline_note_seq_${prefix}_${fy}`;
+  const now = new Date().toISOString();
+
+  const row = sqlite
+    .prepare(`SELECT value FROM sync_meta WHERE key = ?`)
+    .get(seqKey) as { value: string } | undefined;
+  let seq = Math.max(1, Number(row?.value ?? 1));
+
+  const existsStmt = sqlite.prepare(`SELECT 1 FROM invoices WHERE invoice_number = ? LIMIT 1`);
+  let candidate = `${prefix}/${fy}/${String(seq).padStart(4, '0')}`;
+  while (existsStmt.get(candidate)) {
+    seq += 1;
+    candidate = `${prefix}/${fy}/${String(seq).padStart(4, '0')}`;
+  }
+
+  sqlite
+    .prepare(
+      `INSERT INTO sync_meta (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    )
+    .run(seqKey, String(seq + 1), now);
+
+  return candidate;
+}

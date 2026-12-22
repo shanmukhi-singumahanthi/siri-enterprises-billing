@@ -66,6 +66,7 @@ export function ReportsPage() {
   const [expAmount, setExpAmount] = useState('');
   const [expMethod, setExpMethod] = useState('UPI');
   const [expDescription, setExpDescription] = useState('');
+  const [editingExpId, setEditingExpId] = useState<string | null>(null);
   const [savingExp, setSavingExp] = useState(false);
 
   const loadReport = useCallback(async () => {
@@ -144,21 +145,36 @@ export function ReportsPage() {
     if (!expAmount || Number(expAmount) <= 0) return;
     setSavingExp(true);
     try {
-      await api.post('/api/reports/expenses', {
+      const payload = {
         expenseDate: expDate,
         category: expCategory,
         amount: Number(expAmount),
         paymentMethod: expMethod,
         description: expDescription,
-      });
+      };
+      if (editingExpId) {
+        await api.put(`/api/reports/expenses/${editingExpId}`, payload);
+      } else {
+        await api.post('/api/reports/expenses', payload);
+      }
+      setEditingExpId(null);
       setExpAmount('');
       setExpDescription('');
       await loadReport();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to record expense.');
+      setError(err instanceof Error ? err.message : 'Failed to save expense.');
     } finally {
       setSavingExp(false);
     }
+  };
+
+  const startEditExpense = (ex: any) => {
+    setEditingExpId(ex.id);
+    setExpDate(String(ex.expenseDate).slice(0, 10));
+    setExpCategory(ex.category || 'Courier & Freight');
+    setExpAmount(String(ex.amount));
+    setExpMethod(ex.paymentMethod || 'UPI');
+    setExpDescription(ex.description || '');
   };
 
   const handleDeleteExpense = async (id: string) => {
@@ -836,14 +852,31 @@ export function ReportsPage() {
                         className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
                       />
                     </div>
-                    <div className="col-span-2 flex justify-end">
+                    <div className="col-span-2 flex justify-end gap-2">
+                      {editingExpId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingExpId(null);
+                            setExpAmount('');
+                            setExpDescription('');
+                          }}
+                          className="px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
+                        >
+                          Cancel Edit
+                        </button>
+                      )}
                       <button
                         type="submit"
                         disabled={savingExp}
                         className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F2744] text-white hover:bg-[#193A63] disabled:opacity-50"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        {savingExp ? 'Adding...' : 'Add Expense'}
+                        {savingExp
+                          ? 'Saving...'
+                          : editingExpId
+                            ? 'Save Expense Changes'
+                            : 'Add Expense'}
                       </button>
                     </div>
                   </form>
@@ -863,7 +896,7 @@ export function ReportsPage() {
                       <th className="px-4 py-2.5">Description</th>
                       <th className="px-4 py-2.5">Mode</th>
                       <th className="px-4 py-2.5 text-right">Amount</th>
-                      <th className="px-4 py-2.5 text-right no-print">Remove</th>
+                      <th className="px-4 py-2.5 text-right no-print">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -882,13 +915,27 @@ export function ReportsPage() {
                           <td className="px-4 py-2.5 text-xs">{ex.paymentMethod}</td>
                           <td className="px-4 py-2.5 text-right font-semibold">{formatINR(ex.amount)}</td>
                           <td className="px-4 py-2.5 text-right no-print">
-                            <button
-                              onClick={() => void handleDeleteExpense(ex.id)}
-                              className="text-red-500 hover:text-red-700 p-1"
-                              title="Delete expense"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => startEditExpense(ex)}
+                                className="text-xs font-semibold text-navy-900 hover:underline px-1.5 py-0.5 rounded border border-slate-200"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (confirm('Delete this operating expense?')) {
+                                    void handleDeleteExpense(ex.id);
+                                  }
+                                }}
+                                className="text-red-500 hover:text-red-700 p-1"
+                                title="Delete expense"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))

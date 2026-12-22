@@ -12,6 +12,11 @@ import {
   reserveNextOfflineInvoiceNumber,
   reserveNextOfflineReceiptNumber,
 } from './numbering.js';
+import { registerOfflineCrudExtensions } from './offlineCrudExtensions.js';
+import {
+  computeOfflineDashboardCharts,
+  registerOfflinePurchasesAndReports,
+} from './offlinePurchasesReportsRouter.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { verifyPassword } from '../utils/crypto.js';
 import { clearSessionCookie, setSessionCookie, signSessionToken } from '../utils/jwt.js';
@@ -339,6 +344,11 @@ export function createOfflineApiRouter(): Router {
     res.setHeader('X-Siri-Mode', 'OFFLINE');
     next();
   });
+
+  // Register extended Offline CRUD (incl. static /export routes BEFORE /:id routes),
+  // Offline Purchases, Operating Expenses & all 8 Offline Reports
+  registerOfflineCrudExtensions(router);
+  registerOfflinePurchasesAndReports(router);
 
   // ==========================================================================
   // 1. LOCAL AUTHENTICATION (bcrypt against SQLite users — NO plaintext storage)
@@ -715,6 +725,22 @@ export function createOfflineApiRouter(): Router {
                 nowIso
               );
           }
+
+          sqlite
+            .prepare(
+              `INSERT INTO sync_queue (
+                 id, client_tx_id, entity_type, entity_id, operation, payload_json,
+                 status, attempts, created_at, updated_at
+               ) VALUES (?, ?, 'BATCH', ?, 'CREATE', ?, 'PENDING', 0, ?, ?)`
+            )
+            .run(
+              crypto.randomUUID(),
+              crypto.randomUUID(),
+              batchId,
+              JSON.stringify({ id: batchId, productId: prod.id, batchNumber: data.batchNumber }),
+              nowIso,
+              nowIso
+            );
 
           return sqlite
             .prepare(
@@ -2461,13 +2487,7 @@ export function createOfflineApiRouter(): Router {
       alerts: { lowStock, outOfStock },
       recentInvoices,
       recentPayments,
-      charts: {
-        dailySales: [],
-        monthlySales: [],
-        topSellingProducts: [],
-        customerWiseSales: [],
-        outstandingPayments: [],
-      },
+      charts: computeOfflineDashboardCharts(sqlite),
     });
   });
 
