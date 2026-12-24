@@ -18,6 +18,7 @@ import { dashboardRouter } from './routes/dashboard.js';
 import { runtimeRouter } from './routes/runtime.js';
 import { offlineRuntime } from './offline/runtime.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { csrfOriginGuard } from './middleware/csrf.js';
 import { invalidateServerCache } from './utils/cache.js';
 
 let cachedOfflineRouter: express.Router | null = null;
@@ -38,6 +39,10 @@ export function createApp() {
     helmet({
       contentSecurityPolicy: false,
       crossOriginEmbedderPolicy: false,
+      frameguard: { action: 'sameorigin' },
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+      noSniff: true,
+      hidePoweredBy: true,
     })
   );
 
@@ -51,6 +56,16 @@ export function createApp() {
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
   app.use(cookieParser());
+
+  // Never allow browser/proxy caching of private financial API responses
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
+
+  // Defense-in-depth CSRF Origin/Referer check on mutating API calls
+  app.use('/api', csrfOriginGuard);
 
   // Automatically invalidate read caches whenever any mutating business request completes
   app.use('/api', (req, res, next) => {

@@ -28,6 +28,7 @@
     "test:offline-phase4": "tsx server/tests/phase4.offline.verify.ts",
     "test:workflow-phase5": "tsx server/tests/phase5.workflow.verify.ts",
     "test:editability": "tsx server/tests/editability.complete.verify.ts",
+    "test:security-phase6": "tsx server/tests/phase6.security.verify.ts",
     "test:all": "npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:phase4_5 && npm run test:cart && npm run test:e2e",
     "offline:init": "tsx server/offline/cli.ts init",
     "offline:health": "tsx server/offline/cli.ts health",

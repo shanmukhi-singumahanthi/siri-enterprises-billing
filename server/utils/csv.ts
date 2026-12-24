@@ -46,9 +46,21 @@ export function parseCsvRows(csvText: string): string[][] {
   return rows;
 }
 
+/**
+ * Neutralizes spreadsheet formula injection (CSV Injection / CWE-1236) while
+ * preserving legitimate numeric values (-150.00) and Indian phone numbers (+91 ...).
+ */
+export function sanitizeCsvCell(val: string | number | null | undefined): string {
+  const str = val === null || val === undefined ? '' : String(val);
+  if (/^[=@\t\r]/.test(str) || /^[+-](?![0-9])/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
 export function toCsvString(headers: string[], rows: Array<Array<string | number | null | undefined>>): string {
   const escape = (val: string | number | null | undefined): string => {
-    const str = val === null || val === undefined ? '' : String(val);
+    const str = sanitizeCsvCell(val);
     if (str.includes('"') || str.includes(',') || str.includes('\n')) {
       return `"${str.replace(/"/g, '""')}"`;
     }

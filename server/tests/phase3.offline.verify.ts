@@ -188,13 +188,14 @@ async function main() {
     // ------------------------------------------------------------------
     // TEST 3: Offline Draft -> Edit -> Finalize (SE-OFF/{FY}/0001) & Inter-State (0002)
     // ------------------------------------------------------------------
+    const today = new Date().toISOString().slice(0, 10);
     const draftRes = await httpJson(
       baseUrl,
       'POST',
       '/api/invoices',
       {
         status: 'DRAFT',
-        invoiceDate: '2026-12-22',
+        invoiceDate: today,
         customerId,
         buyerName: 'Sri Sai Ortho Hospital',
         hospitalName: 'Sri Sai Multispeciality',
@@ -238,7 +239,7 @@ async function main() {
       `/api/invoices/${draftId}`,
       {
         status: 'DRAFT',
-        invoiceDate: '2026-12-22',
+        invoiceDate: today,
         customerId,
         buyerName: 'Sri Sai Ortho Hospital',
         hospitalName: 'Sri Sai Multispeciality',
@@ -308,7 +309,7 @@ async function main() {
       `/api/invoices/${draftId}`,
       {
         status: 'FINALIZED',
-        invoiceDate: '2026-12-22',
+        invoiceDate: today,
         buyerName: 'Tamper Attempt',
         placeOfSupplyState: 'Andhra Pradesh',
         placeOfSupplyStateCode: '37',
@@ -348,7 +349,7 @@ async function main() {
       '/api/invoices',
       {
         status: 'FINALIZED',
-        invoiceDate: '2026-12-22',
+        invoiceDate: today,
         customerId,
         buyerName: 'Sri Sai Ortho Hospital',
         placeOfSupplyState: 'Telangana',
@@ -397,7 +398,7 @@ async function main() {
       '/api/payments',
       {
         customerId,
-        paymentDate: '2026-12-22',
+        paymentDate: today,
         amount: 5000,
         paymentMethod: 'UPI',
         referenceNumber: 'UPI-OFF-7788',
@@ -419,7 +420,7 @@ async function main() {
       '/api/payments',
       {
         customerId,
-        paymentDate: '2026-12-22',
+        paymentDate: today,
         amount: 5000,
         paymentMethod: 'UPI',
         idempotencyKey: 'pay-idem-phase3-1',

@@ -175,6 +175,23 @@ export function registerOfflineCrudExtensions(router: Router): void {
     requireOfflineOwner,
     asyncHandler(async (req, res) => {
       const b = req.body ?? {};
+      const isSafeLogo = (v: unknown) => {
+        if (v === null || v === undefined || v === '') return true;
+        if (typeof v !== 'string' || v.length > 2_000_000) return false;
+        const s = v.trim();
+        return (
+          /^https?:\/\//i.test(s) ||
+          s.startsWith('/') ||
+          /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=\s]+$/i.test(s)
+        );
+      };
+      if (!isSafeLogo(b.logoUrl) || !isSafeLogo(b.partnerLogoUrl)) {
+        throw new AppError(
+          400,
+          'Logo must be a valid http(s) URL, relative image path, or PNG/JPG/WebP/GIF data URI.',
+          'INVALID_LOGO_URL'
+        );
+      }
       const sqlite = getSqlite();
       const nowIso = new Date().toISOString();
 

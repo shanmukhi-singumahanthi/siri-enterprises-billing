@@ -28,6 +28,24 @@ export const settingsRouter = Router();
 
 settingsRouter.use(requireOwner);
 
+const safeImageUrlSchema = z
+  .string()
+  .max(2_000_000)
+  .refine(
+    (v) => {
+      const s = v.trim();
+      if (!s) return true;
+      return (
+        /^https?:\/\//i.test(s) ||
+        s.startsWith('/') ||
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=\s]+$/i.test(s)
+      );
+    },
+    'Logo must be a valid http(s) URL, relative image path, or PNG/JPG/WebP/GIF data URI.'
+  )
+  .nullable()
+  .optional();
+
 const updateSettingsSchema = z.object({
   companyName: z.string().trim().min(2).max(200),
   tagline: z.string().trim().max(200).default('House of Ortho Tools'),
@@ -51,8 +69,8 @@ const updateSettingsSchema = z.object({
     .toUpperCase()
     .regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/, 'Enter a valid 15-character Indian GSTIN'),
   msmeNumber: z.string().trim().max(40).default(''),
-  logoUrl: z.string().max(2_000_000).nullable().optional(),
-  partnerLogoUrl: z.string().max(2_000_000).nullable().optional(),
+  logoUrl: safeImageUrlSchema,
+  partnerLogoUrl: safeImageUrlSchema,
   bankName: z.string().trim().max(150).nullable().optional(),
   bankBranch: z.string().trim().max(150).nullable().optional(),
   bankAccountNumber: z.string().trim().max(50).nullable().optional(),

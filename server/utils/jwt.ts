@@ -28,10 +28,12 @@ export function verifySessionToken(token: string): SessionPayload {
 }
 
 export function getSessionCookieOptions(): CookieOptions {
-  const isProd = env.NODE_ENV === 'production';
+  const isHttpsProd =
+    env.NODE_ENV === 'production' &&
+    (Boolean(process.env.VERCEL || process.env.VERCEL_ENV) || env.APP_URL.startsWith('https://'));
   return {
     httpOnly: true,
-    secure: isProd,
+    secure: isHttpsProd,
     sameSite: 'lax',
     path: '/',
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days

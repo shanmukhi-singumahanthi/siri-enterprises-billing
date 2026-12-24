@@ -76,6 +76,15 @@ const resetLimiter = createRateLimiter({
   message: 'Too many password recovery attempts. Please try again later.',
 });
 
+const passwordChangeLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 10,
+  message: 'Too many password change attempts. Please wait 15 minutes and try again.',
+});
+
+// Precomputed dummy bcrypt hash (12 rounds) to neutralize email timing enumeration
+const DUMMY_BCRYPT_HASH = '$2b$12$C6UzMDM.H6dfI/f/IKcEeO7H4Q4H8K9hV/4G3r1vK.wR9Y5xK8eOe';
+
 function serializeOwner(row: {
   id: string;
   fullName: string;
@@ -254,6 +263,7 @@ authRouter.post(
 
     const owner = rows[0];
     if (!owner || !owner.isActive) {
+      await verifyPassword(data.password, DUMMY_BCRYPT_HASH).catch(() => false);
       await recordAuditLog({
         action: 'AUTH_LOGIN_FAILED',
         entityType: 'USER',
@@ -400,6 +410,7 @@ authRouter.put(
 authRouter.post(
   '/change-password',
   requireOwner,
+  passwordChangeLimiter,
   asyncHandler(async (req, res) => {
     const data = changePasswordSchema.parse(req.body);
     const db = getDb();

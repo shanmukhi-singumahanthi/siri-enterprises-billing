@@ -4,6 +4,27 @@ import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 import { getOfflineBackupDir, getOfflineDbPath } from './paths.js';
 import { checkOfflineDbHealth, closeOfflineDb, openOfflineDb } from './db.js';
+import { AppError } from '../middleware/errorHandler.js';
+
+/**
+ * Ensures a backup file path supplied over an API endpoint strictly resides inside
+ * the configured local backups directory and targets a .db file (blocks path traversal).
+ */
+export function assertBackupPathWithinDir(backupPath: string, backupDir?: string): string {
+  const allowedDir = path.resolve(getOfflineBackupDir(backupDir));
+  const resolved = path.resolve(backupPath);
+  const rel = path.relative(allowedDir, resolved);
+  const insideDir = rel.length > 0 && !rel.startsWith('..') && !path.isAbsolute(rel);
+
+  if (!insideDir || !resolved.toLowerCase().endsWith('.db')) {
+    throw new AppError(
+      400,
+      'Invalid backup path. Backups must be .db files located inside the SIRI backups directory.',
+      'INVALID_BACKUP_PATH'
+    );
+  }
+  return resolved;
+}
 
 export interface OfflineBackupResult {
   backupPath: string;

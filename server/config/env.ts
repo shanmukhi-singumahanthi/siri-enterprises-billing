@@ -41,11 +41,16 @@ if (!parsed.success) {
 export const env = parsed.data;
 
 export function getJwtSecret(): string {
-  if (env.JWT_SECRET && env.JWT_SECRET.length >= 16) {
+  if (env.NODE_ENV === 'production') {
+    if (!env.JWT_SECRET || env.JWT_SECRET.length < 32) {
+      throw new Error(
+        'JWT_SECRET environment variable (minimum 32 characters) is required in production.'
+      );
+    }
     return env.JWT_SECRET;
   }
-  if (env.NODE_ENV === 'production') {
-    throw new Error('JWT_SECRET environment variable is required in production.');
+  if (env.JWT_SECRET && env.JWT_SECRET.length >= 16) {
+    return env.JWT_SECRET;
   }
   // Safe dev-only ephemeral fallback; production strictly throws above
   return 'siri-enterprises-dev-only-jwt-secret-key-do-not-use-in-prod';

@@ -739,6 +739,7 @@ async function verifyOfflineAndSyncConsistency() {
     assert.equal(cust.status, 201);
     const custId = cust.data.customer.id;
 
+    const today = new Date().toISOString().slice(0, 10);
     // Issue identical multi-rate GST invoice offline and verify exact parity with online GST engine
     const invRes = await httpJson(
       baseUrl,
@@ -746,7 +747,7 @@ async function verifyOfflineAndSyncConsistency() {
       '/api/invoices',
       {
         status: 'FINALIZED',
-        invoiceDate: '2026-12-22',
+        invoiceDate: today,
         customerId: custId,
         buyerName: 'Offline Ortho Care',
         placeOfSupplyState: 'Andhra Pradesh',
@@ -807,7 +808,7 @@ async function verifyOfflineAndSyncConsistency() {
       '/api/payments',
       {
         customerId: custId,
-        paymentDate: '2026-12-22',
+        paymentDate: today,
         amount: 5000,
         paymentMethod: 'CASH',
         allocations: [{ invoiceId: inv.id, amount: 5000 }],
@@ -823,7 +824,7 @@ async function verifyOfflineAndSyncConsistency() {
       '/api/payments',
       {
         customerId: custId,
-        paymentDate: '2026-12-22',
+        paymentDate: today,
         amount: remaining,
         paymentMethod: 'UPI',
         allocations: [{ invoiceId: inv.id, amount: remaining }],

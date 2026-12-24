@@ -18,6 +18,7 @@ import {
   registerOfflinePurchasesAndReports,
 } from './offlinePurchasesReportsRouter.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 import { verifyPassword } from '../utils/crypto.js';
 import { clearSessionCookie, setSessionCookie, signSessionToken } from '../utils/jwt.js';
 import { amountToIndianWords, calculateInvoiceTotals, round2 } from '../utils/gst.js';
@@ -379,13 +380,22 @@ export function createOfflineApiRouter(): Router {
     })
   );
 
+  const offlineLoginLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 12,
+    message: 'Too many offline login attempts. Please wait 15 minutes before trying again.',
+  });
+  const DUMMY_OFFLINE_HASH = '$2b$12$C6UzMDM.H6dfI/f/IKcEeO7H4Q4H8K9hV/4G3r1vK.wR9Y5xK8eOe';
+
   router.post(
     '/auth/login',
+    offlineLoginLimiter,
     asyncHandler(async (req, res) => {
       const data = loginSchema.parse(req.body);
       const owner = getOfflineOwnerByEmail(data.email);
 
       if (!owner || owner.is_active !== 1) {
+        await verifyPassword(data.password, DUMMY_OFFLINE_HASH).catch(() => false);
         recordLocalAudit(null, 'OFFLINE_AUTH_LOGIN_FAILED', 'USER', null, {
           email: data.email.toLowerCase(),
         });

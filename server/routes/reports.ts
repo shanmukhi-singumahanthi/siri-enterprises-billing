@@ -17,6 +17,7 @@ import { requireOwner } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../utils/audit.js';
 import { round2 } from '../utils/gst.js';
+import { sanitizeCsvCell } from '../utils/csv.js';
 
 export const reportsRouter = Router();
 reportsRouter.use(requireOwner);
@@ -45,7 +46,7 @@ function parseDateRange(query: Record<string, unknown>) {
 }
 
 function escapeCsvCell(val: unknown): string {
-  const s = String(val ?? '');
+  const s = sanitizeCsvCell(val === null || val === undefined ? '' : String(val));
   if (s.includes(',') || s.includes('"') || s.includes('\n')) {
     return `"${s.replace(/"/g, '""')}"`;
   }
