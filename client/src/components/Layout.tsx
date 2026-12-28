@@ -15,11 +15,19 @@ import {
   LogOut,
   Menu,
   X,
-  ShieldCheck,
+  Smartphone,
+  Download,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { BrandMark } from './BrandMark';
 import { OfflineModeBanner, SyncStatusBadge } from './SyncStatusBar';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -43,16 +51,75 @@ const MOBILE_QUICK_NAV = [
 ];
 
 export function Layout() {
-  const { user, logout } = useAuth();
+  const { logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalledApp, setIsInstalledApp] = useState(false);
+  const [mobileInstallModalOpen, setMobileInstallModalOpen] = useState(false);
+  const [copiedAppUrl, setCopiedAppUrl] = useState(false);
 
   // Close mobile drawer automatically on route change
   useEffect(() => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
+
+  // Listen for native PWA install prompt (Android Chrome / Edge / Desktop Chrome)
+  useEffect(() => {
+    const checkStandalone = () =>
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+
+    setIsInstalledApp(checkStandalone());
+
+    const handleBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const handleInstalled = () => {
+      setIsInstalledApp(true);
+      setInstallPrompt(null);
+      setMobileInstallModalOpen(false);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    window.addEventListener('appinstalled', handleInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+      window.removeEventListener('appinstalled', handleInstalled);
+    };
+  }, []);
+
+  async function handleDownloadMobileApp() {
+    if (installPrompt) {
+      try {
+        await installPrompt.prompt();
+        const choice = await installPrompt.userChoice;
+        if (choice.outcome === 'accepted') {
+          setIsInstalledApp(true);
+          setInstallPrompt(null);
+        }
+        return;
+      } catch {
+        // fallback to manual install guide modal
+      }
+    }
+    setMobileMenuOpen(false);
+    setMobileInstallModalOpen(true);
+  }
+
+  async function handleCopyMobileUrl() {
+    const mobileUrl = 'https://siri-enterprises-billing.vercel.app';
+    try {
+      await navigator.clipboard.writeText(mobileUrl);
+      setCopiedAppUrl(true);
+      setTimeout(() => setCopiedAppUrl(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -99,17 +166,17 @@ export function Layout() {
         ))}
       </nav>
 
-      <div className="border-t border-white/10 p-3">
-        <div className="mb-2 rounded-lg bg-navy-950/60 px-3 py-2.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-blue-300">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Owner Account
-          </div>
-          <p className="mt-0.5 truncate text-xs font-medium text-white">
-            {user?.fullName || 'Owner'}
-          </p>
-          <p className="truncate text-[11px] text-slate-400">{user?.email}</p>
-        </div>
+      <div className="border-t border-white/10 p-3 space-y-2">
+        {!isInstalledApp && (
+          <button
+            type="button"
+            onClick={() => void handleDownloadMobileApp()}
+            className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-blue-500/20 border border-blue-400/30 px-3 py-2 text-xs font-semibold text-blue-100 transition-colors hover:bg-blue-500/30"
+          >
+            <Smartphone className="h-4 w-4 shrink-0" />
+            <span>Download Mobile App</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -166,9 +233,6 @@ export function Layout() {
                   {' '}— Billing &amp; Inventory
                 </span>
               </p>
-              <p className="hidden text-xs text-slate-500 md:block truncate">
-                GSTIN: 37BETPM3591J1ZP &middot; Vijayawada, Andhra Pradesh (State Code: 37)
-              </p>
             </div>
           </div>
 
@@ -189,6 +253,89 @@ export function Layout() {
           <Outlet />
         </main>
       </div>
+
+      {/* Mobile App Download / Install Guide Modal */}
+      {mobileInstallModalOpen && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-navy-900 text-white">
+                  <Download className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-navy-900">Download SIRI Mobile App</h3>
+                  <p className="text-xs text-slate-500">Install on Android or iPhone Home Screen</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileInstallModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Close download dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs text-slate-700">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <p className="font-semibold text-navy-900">App Link for Your Phone</p>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <code className="flex-1 truncate rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-800">
+                    https://siri-enterprises-billing.vercel.app
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMobileUrl()}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-navy-900 px-3 py-1.5 font-semibold text-white hover:bg-navy-800"
+                  >
+                    {copiedAppUrl ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-100 bg-white p-3 space-y-1.5">
+                <p className="font-bold text-navy-900">Android (Chrome)</p>
+                <ol className="list-decimal pl-4 space-y-1 text-slate-600">
+                  <li>Open the link above in <strong>Chrome</strong> on your phone.</li>
+                  <li>Tap the <strong>3 dots (⋮)</strong> menu in the top-right corner.</li>
+                  <li>Tap <strong>Install app</strong> (or <strong>Add to Home screen</strong>).</li>
+                </ol>
+              </div>
+
+              <div className="rounded-xl border border-slate-100 bg-white p-3 space-y-1.5">
+                <p className="font-bold text-navy-900">iPhone (Safari)</p>
+                <ol className="list-decimal pl-4 space-y-1 text-slate-600">
+                  <li>Open the link above in <strong>Safari</strong>.</li>
+                  <li>Tap the <strong>Share</strong> button at the bottom of the screen.</li>
+                  <li>Tap <strong>Add to Home Screen</strong> and confirm <strong>Add</strong>.</li>
+                </ol>
+              </div>
+            </div>
+
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setMobileInstallModalOpen(false)}
+                className="rounded-lg bg-navy-900 px-4 py-2 text-xs font-semibold text-white hover:bg-navy-800"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Mobile / Tablet Bottom Quick-Access Bar */}
       <nav
