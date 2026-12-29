@@ -8,6 +8,7 @@ import { requireOfflineOwner } from './auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { toCsvString } from '../utils/csv.js';
 import { calculateInvoiceTotals, round2 } from '../utils/gst.js';
+import { registerOfflineExcelExports } from './offlineExcelExport.js';
 import { SIRI_COMPANY_DEFAULTS } from '../../shared/types.js';
 
 function getSqlite() {
@@ -232,6 +233,9 @@ export function computeOfflineDashboardCharts(sqlite: Database.Database) {
  * Registers Offline Purchases, Operating Expenses, and all 8 Offline Reports (with CSV export).
  */
 export function registerOfflinePurchasesAndReports(router: Router): void {
+  // Genuine Microsoft Excel (.xlsx) exports for all 12 business reports offline
+  registerOfflineExcelExports(router);
+
   // ==========================================================================
   // 1. OFFLINE PURCHASES FULL CRUD + EXPORT + CANCEL
   // ==========================================================================

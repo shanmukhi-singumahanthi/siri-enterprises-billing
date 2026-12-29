@@ -55,7 +55,7 @@ export function LoginPage() {
           <div className="mt-16 max-w-md">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-blue-200">
               <ShieldCheck className="h-3.5 w-3.5" />
-              Authorized Business Portal
+              SIRI ENTERPRISES Business Portal
             </span>
             <h1 className="mt-5 text-3xl font-bold leading-tight text-white">
               Orthopaedic Surgical Instruments &amp; Implants Billing System
@@ -85,7 +85,7 @@ export function LoginPage() {
           <div className="rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
             <h2 className="text-xl font-bold text-navy-900">Sign In</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Authorized access for SIRI ENTERPRISES Administrator &amp; Business Owner only.
+              Sign in with your authorized SIRI ENTERPRISES business account.
             </p>
 
             {error && (

@@ -9,9 +9,10 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
-import { formatDateIN, formatINR } from '@/lib/format';
+import { downloadExcelReport, formatDateIN, formatINR } from '@/lib/format';
 
 interface InventoryOverview {
   metrics: {
@@ -110,6 +111,32 @@ export function InventoryPage() {
     allowNegativeOverride: false,
   });
   const [savingAdjust, setSavingAdjust] = useState(false);
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+
+  const INVENTORY_EXCEL_REPORTS = [
+    { key: 'current-stock', label: 'Current Stock' },
+    { key: 'stock-performance', label: 'Stock Performance' },
+    { key: 'low-out-of-stock', label: 'Low & Out-of-Stock' },
+    { key: 'stock-valuation', label: 'Stock Valuation' },
+    { key: 'batch-expiry', label: 'Batch & Expiry' },
+    { key: 'product-catalogue', label: 'Full Catalogue' },
+  ];
+
+  async function handleExportExcel(reportKey: string, label: string) {
+    setFeedback(null);
+    setExportingKey(reportKey);
+    try {
+      await downloadExcelReport(reportKey);
+      setFeedback({ type: 'success', text: `Downloaded ${label} Excel (.xlsx) workbook.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : `Unable to export ${label} Excel report.`,
+      });
+    } finally {
+      setExportingKey(null);
+    }
+  }
 
   async function loadAll() {
     setLoading(true);
@@ -221,6 +248,43 @@ export function InventoryPage() {
           <SlidersHorizontal className="h-4 w-4" />
           Stock Adjustment
         </button>
+      </div>
+
+      {/* Export to Microsoft Excel (.xlsx) Bar */}
+      <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-4 shadow-2xs">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-700 text-white">
+              <FileSpreadsheet className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-navy-900">
+                Export Inventory Reports to Microsoft Excel (.xlsx)
+              </h2>
+              <p className="text-xs text-slate-600">
+                Downloads complete database records with headers, filters, currency formatting, and totals.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {INVENTORY_EXCEL_REPORTS.map((rep) => (
+              <button
+                key={rep.key}
+                type="button"
+                disabled={exportingKey !== null}
+                onClick={() => void handleExportExcel(rep.key, rep.label)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-50 disabled:opacity-60"
+              >
+                {exportingKey === rep.key ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-700" />
+                ) : (
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" />
+                )}
+                {rep.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* Valuation & Alert Cards */}

@@ -21,8 +21,10 @@ import { formatINR } from '@/lib/format';
 import {
   addProductToCart,
   calculateCartSummary,
+  changeCartItemBatch,
   createBlankCartItem,
   getEffectiveStock,
+  parseManualQuantityInput,
   removeCartItem,
   resolveSelectedBatch,
   updateCartItemQuantity,
@@ -97,6 +99,8 @@ export function NewBillPage() {
 
   // Cart items = Invoice line items (empty by default for a clean cart experience)
   const [items, setItems] = useState<BillCartItem[]>([]);
+  const [qtyDraftByKey, setQtyDraftByKey] = useState<Record<string, string>>({});
+  const [qtyErrorByKey, setQtyErrorByKey] = useState<Record<string, string>>({});
   const [loadingInit, setLoadingInit] = useState(true);
   const [submitting, setSubmitting] = useState<'DRAFT' | 'FINALIZED' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -242,6 +246,21 @@ export function NewBillPage() {
     }, 2600);
   }
 
+  function clearItemQtyFeedback(key: string) {
+    setQtyDraftByKey((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setQtyErrorByKey((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
   function handleAddToCart(p: CartProductOption) {
     setError(null);
     const chosenBatchId = selectedBatchByProduct[p.id] ?? null;
@@ -251,6 +270,12 @@ export function NewBillPage() {
       return;
     }
     setItems(res.items);
+    const affected = res.items.find(
+      (it) =>
+        it.productId === p.id &&
+        (it.batchId ?? null) === (resolveSelectedBatch(p, chosenBatchId)?.id ?? null)
+    );
+    if (affected) clearItemQtyFeedback(affected.key);
     setJustAddedKey(p.id);
     window.setTimeout(() => {
       setJustAddedKey((curr) => (curr === p.id ? null : curr));
@@ -262,14 +287,97 @@ export function NewBillPage() {
     );
   }
 
-  function handleQuantityChange(key: string, nextQty: number) {
+  function handleQuantityStep(key: string, delta: number) {
     setError(null);
+    const target = items.find((it) => it.key === key);
+    if (!target) return;
+    const nextQty = target.quantity + delta;
     const res = updateCartItemQuantity(items, key, nextQty, allowNegativeStockOverride);
     if (!res.ok) {
-      setError(res.error || 'Invalid quantity.');
+      const msg = res.error || 'Invalid quantity.';
+      setQtyErrorByKey((prev) => ({ ...prev, [key]: msg }));
+      setError(msg);
       return;
     }
     setItems(res.items);
+    clearItemQtyFeedback(key);
+  }
+
+  function handleManualQuantityInput(key: string, raw: string) {
+    setError(null);
+    // Keep only digits/minus while typing so user can clear & type multi-digit quantities smoothly
+    const cleaned = raw.replace(/[^\d-]/g, '');
+    setQtyDraftByKey((prev) => ({ ...prev, [key]: cleaned }));
+
+    if (cleaned === '') {
+      setQtyErrorByKey((prev) => ({ ...prev, [key]: 'Enter quantity (min 1)' }));
+      return;
+    }
+
+    const parsed = parseManualQuantityInput(cleaned);
+    if (!parsed.valid || parsed.value === undefined) {
+      setQtyErrorByKey((prev) => ({ ...prev, [key]: parsed.error || 'Invalid quantity' }));
+      return;
+    }
+
+    const res = updateCartItemQuantity(items, key, parsed.value, allowNegativeStockOverride);
+    if (!res.ok) {
+      const msg = res.error || 'Exceeds available stock.';
+      setQtyErrorByKey((prev) => ({ ...prev, [key]: msg }));
+      setError(msg);
+      return;
+    }
+
+    setItems(res.items);
+    setQtyErrorByKey((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function handleManualQuantityBlur(key: string) {
+    const draft = qtyDraftByKey[key];
+    if (draft === undefined) return;
+    const parsed = parseManualQuantityInput(draft);
+    if (!parsed.valid || parsed.value === undefined) {
+      // Revert draft back to last valid quantity and clear transient error
+      clearItemQtyFeedback(key);
+      return;
+    }
+    const target = items.find((it) => it.key === key);
+    if (!target) {
+      clearItemQtyFeedback(key);
+      return;
+    }
+    if (
+      !allowNegativeStockOverride &&
+      target.availableStock !== null &&
+      parsed.value > target.availableStock
+    ) {
+      // Revert draft back to valid capped quantity while keeping clear message visible briefly
+      setQtyDraftByKey((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+    clearItemQtyFeedback(key);
+  }
+
+  function handleBatchChange(key: string, newBatchId: string) {
+    setError(null);
+    const res = changeCartItemBatch(items, key, newBatchId || null, allowNegativeStockOverride);
+    if (!res.ok) {
+      const msg = res.error || 'Unable to select batch.';
+      setQtyErrorByKey((prev) => ({ ...prev, [key]: msg }));
+      setError(msg);
+      return;
+    }
+    setItems(res.items);
+    clearItemQtyFeedback(key);
   }
 
   function updateItem(key: string, patch: Partial<BillCartItem>) {
@@ -277,6 +385,7 @@ export function NewBillPage() {
   }
 
   function handleRemoveItem(key: string) {
+    clearItemQtyFeedback(key);
     setItems((prev) => removeCartItem(prev, key));
   }
 
@@ -290,13 +399,13 @@ export function NewBillPage() {
     [items]
   );
 
-  // Quick lookup for showing "In Cart (X)" badge on product cards
-  const inCartQtyByProductAndBatch = useMemo(() => {
-    const map = new Map<string, number>();
+  // Quick lookup for showing "In Cart" & inline stepper on product cards
+  const cartItemByProductAndBatch = useMemo(() => {
+    const map = new Map<string, BillCartItem>();
     for (const it of items) {
       if (!it.productId) continue;
       const k = `${it.productId}::${it.batchId ?? ''}`;
-      map.set(k, (map.get(k) || 0) + (Number(it.quantity) || 0));
+      map.set(k, it);
     }
     return map;
   }, [items]);
@@ -831,9 +940,11 @@ export function NewBillPage() {
                   ? Number(selectedBatch.sellingPrice)
                   : Number(p.sellingPrice || 0);
               const cartKey = `${p.id}::${selectedBatch?.id ?? ''}`;
-              const qtyInCart = inCartQtyByProductAndBatch.get(cartKey) || 0;
+              const existingCartLine = cartItemByProductAndBatch.get(cartKey);
+              const qtyInCart = existingCartLine ? Number(existingCartLine.quantity) || 0 : 0;
               const isJustAdded = justAddedKey === p.id;
               const outOfStockBlocked = !allowNegativeStockOverride && activeStock <= 0;
+              const atMaxStock = !allowNegativeStockOverride && qtyInCart >= activeStock;
 
               return (
                 <div
@@ -923,30 +1034,61 @@ export function NewBillPage() {
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleAddToCart(p)}
-                      disabled={outOfStockBlocked}
-                      className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                        isJustAdded
-                          ? 'bg-emerald-600 text-white'
-                          : outOfStockBlocked
-                            ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                            : 'bg-navy-900 text-white hover:bg-navy-800'
-                      }`}
-                    >
-                      {isJustAdded ? (
-                        <>
-                          <Check className="h-4 w-4" />
-                          Added
-                        </>
-                      ) : (
-                        <>
-                          <ShoppingCart className="h-3.5 w-3.5" />
-                          {qtyInCart > 0 ? 'Add +1' : 'Add to Cart'}
-                        </>
-                      )}
-                    </button>
+                    {existingCartLine ? (
+                      <div className="inline-flex items-center rounded-lg border-2 border-navy-900 bg-white overflow-hidden shadow-2xs">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            qtyInCart <= 1
+                              ? handleRemoveItem(existingCartLine.key)
+                              : handleQuantityStep(existingCartLine.key, -1)
+                          }
+                          className="flex h-10 w-10 items-center justify-center bg-slate-50 text-navy-900 hover:bg-slate-200 active:bg-slate-300"
+                          aria-label={qtyInCart <= 1 ? 'Remove from cart' : 'Decrease quantity'}
+                          title={qtyInCart <= 1 ? 'Remove from cart' : 'Decrease quantity'}
+                        >
+                          <Minus className="h-4 w-4" />
+                        </button>
+                        <span className="min-w-[36px] px-1.5 text-center text-sm font-bold text-navy-900">
+                          {qtyInCart}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleQuantityStep(existingCartLine.key, 1)}
+                          disabled={atMaxStock}
+                          className="flex h-10 w-10 items-center justify-center bg-navy-900 text-white hover:bg-navy-800 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed"
+                          aria-label="Increase quantity"
+                          title={atMaxStock ? `Max stock reached (${activeStock})` : 'Increase quantity'}
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleAddToCart(p)}
+                        disabled={outOfStockBlocked}
+                        className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                          isJustAdded
+                            ? 'bg-emerald-600 text-white'
+                            : outOfStockBlocked
+                              ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                              : 'bg-navy-900 text-white hover:bg-navy-800'
+                        }`}
+                      >
+                        {isJustAdded ? (
+                          <>
+                            <Check className="h-4 w-4" />
+                            Added
+                          </>
+                        ) : (
+                          <>
+                            <ShoppingCart className="h-3.5 w-3.5" />
+                            Add to Cart
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -1071,32 +1213,62 @@ export function NewBillPage() {
                         <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
                           Quantity ({it.unit})
                         </label>
-                        <div className="flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => handleQuantityChange(it.key, it.quantity - 1)}
-                            disabled={it.quantity <= 1}
-                            className="flex h-10 w-10 items-center justify-center text-slate-700 hover:bg-slate-100 disabled:opacity-40"
-                            aria-label="Decrease quantity"
-                          >
-                            <Minus className="h-4 w-4" />
-                          </button>
-                          <input
-                            type="number"
-                            min={1}
-                            value={it.quantity}
-                            onChange={(e) => handleQuantityChange(it.key, Number(e.target.value))}
-                            className="w-full text-center text-sm font-bold text-slate-900 outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleQuantityChange(it.key, it.quantity + 1)}
-                            className="flex h-10 w-10 items-center justify-center text-slate-700 hover:bg-slate-100"
-                            aria-label="Increase quantity"
-                          >
-                            <Plus className="h-4 w-4" />
-                          </button>
-                        </div>
+                        {(() => {
+                          const maxReached =
+                            !allowNegativeStockOverride &&
+                            it.availableStock !== null &&
+                            it.quantity >= it.availableStock;
+                          const itemErr = qtyErrorByKey[it.key];
+                          const draftVal = qtyDraftByKey[it.key] ?? String(it.quantity);
+                          return (
+                            <>
+                              <div className="flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuantityStep(it.key, -1)}
+                                  disabled={it.quantity <= 1}
+                                  className="flex h-11 w-11 shrink-0 items-center justify-center bg-slate-50 text-navy-900 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                                  aria-label={`Decrease quantity for ${it.productName}`}
+                                >
+                                  <Minus className="h-4 w-4" />
+                                </button>
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  pattern="[0-9]*"
+                                  value={draftVal}
+                                  onChange={(e) => handleManualQuantityInput(it.key, e.target.value)}
+                                  onBlur={() => handleManualQuantityBlur(it.key)}
+                                  aria-label={`Quantity for ${it.productName}`}
+                                  className="h-11 w-full min-w-[44px] border-x border-slate-200 text-center text-sm font-bold text-slate-900 outline-none focus:bg-navy-50/30"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuantityStep(it.key, 1)}
+                                  disabled={maxReached}
+                                  className="flex h-11 w-11 shrink-0 items-center justify-center bg-slate-50 text-navy-900 hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                                  aria-label={`Increase quantity for ${it.productName}`}
+                                  title={
+                                    maxReached
+                                      ? `Max available stock reached (${it.availableStock})`
+                                      : 'Increase quantity'
+                                  }
+                                >
+                                  <Plus className="h-4 w-4" />
+                                </button>
+                              </div>
+                              {itemErr ? (
+                                <p className="mt-1 text-[10px] font-semibold text-red-600">
+                                  {itemErr}
+                                </p>
+                              ) : maxReached ? (
+                                <p className="mt-1 text-[10px] font-medium text-amber-700">
+                                  Max stock reached ({it.availableStock} {it.unit})
+                                </p>
+                              ) : null}
+                            </>
+                          );
+                        })()}
                       </div>
 
                       <div>
@@ -1106,18 +1278,8 @@ export function NewBillPage() {
                         {it.batches.length > 0 ? (
                           <select
                             value={it.batchId || ''}
-                            onChange={(e) => {
-                              const b = it.batches.find((x) => x.id === e.target.value);
-                              updateItem(it.key, {
-                                batchId: b?.id || null,
-                                batchNumber: b?.batchNumber || '',
-                                availableStock: b ? b.currentQuantity : it.availableStock,
-                                ...(b && Number(b.sellingPrice) > 0
-                                  ? { rate: Number(b.sellingPrice) }
-                                  : {}),
-                              });
-                            }}
-                            className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-mono"
+                            onChange={(e) => handleBatchChange(it.key, e.target.value)}
+                            className="h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-mono"
                           >
                             <option value="">No Batch</option>
                             {it.batches.map((b) => (
@@ -1131,7 +1293,7 @@ export function NewBillPage() {
                             value={it.batchNumber}
                             onChange={(e) => updateItem(it.key, { batchNumber: e.target.value })}
                             placeholder="Batch #"
-                            className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
+                            className="h-11 w-full rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs"
                           />
                         )}
                       </div>
@@ -1210,7 +1372,7 @@ export function NewBillPage() {
                     <th className="px-2 py-2.5 w-24">Part No.</th>
                     <th className="px-2 py-2.5 w-32">Batch</th>
                     <th className="px-2 py-2.5 w-24">HSN/SAC</th>
-                    <th className="px-2 py-2.5 w-28 text-center">Qty</th>
+                    <th className="px-2 py-2.5 w-36 min-w-[144px] text-center">Qty</th>
                     <th className="px-2 py-2.5 w-24">Rate (₹)</th>
                     <th className="px-2 py-2.5 w-16">Disc %</th>
                     <th className="px-2 py-2.5 w-20">GST %</th>
@@ -1255,17 +1417,7 @@ export function NewBillPage() {
                           {it.batches.length > 0 ? (
                             <select
                               value={it.batchId || ''}
-                              onChange={(e) => {
-                                const b = it.batches.find((x) => x.id === e.target.value);
-                                updateItem(it.key, {
-                                  batchId: b?.id || null,
-                                  batchNumber: b?.batchNumber || '',
-                                  availableStock: b ? b.currentQuantity : it.availableStock,
-                                  ...(b && Number(b.sellingPrice) > 0
-                                    ? { rate: Number(b.sellingPrice) }
-                                    : {}),
-                                });
-                              }}
+                              onChange={(e) => handleBatchChange(it.key, e.target.value)}
                               className="w-full rounded border border-slate-300 bg-white px-1.5 py-1.5 text-xs font-mono"
                             >
                               <option value="">No Batch</option>
@@ -1293,35 +1445,66 @@ export function NewBillPage() {
                           />
                         </td>
                         <td className="px-2 py-2">
-                          <div className="flex items-center rounded border border-slate-300 bg-white overflow-hidden">
-                            <button
-                              type="button"
-                              onClick={() => handleQuantityChange(it.key, it.quantity - 1)}
-                              disabled={it.quantity <= 1}
-                              className="px-1.5 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
-                              aria-label="Decrease quantity"
-                            >
-                              <Minus className="h-3 w-3" />
-                            </button>
-                            <input
-                              type="number"
-                              min={1}
-                              required
-                              value={it.quantity}
-                              onChange={(e) =>
-                                handleQuantityChange(it.key, Number(e.target.value))
-                              }
-                              className="w-10 text-center text-xs font-semibold outline-none"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => handleQuantityChange(it.key, it.quantity + 1)}
-                              className="px-1.5 py-1.5 text-slate-600 hover:bg-slate-100"
-                              aria-label="Increase quantity"
-                            >
-                              <Plus className="h-3 w-3" />
-                            </button>
-                          </div>
+                          {(() => {
+                            const maxReached =
+                              !allowNegativeStockOverride &&
+                              it.availableStock !== null &&
+                              it.quantity >= it.availableStock;
+                            const itemErr = qtyErrorByKey[it.key];
+                            const draftVal = qtyDraftByKey[it.key] ?? String(it.quantity);
+                            return (
+                              <div className="flex flex-col items-center">
+                                <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden shadow-2xs">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuantityStep(it.key, -1)}
+                                    disabled={it.quantity <= 1}
+                                    className="flex h-9 w-9 items-center justify-center bg-slate-50 text-navy-900 hover:bg-slate-200 disabled:opacity-35 disabled:cursor-not-allowed"
+                                    aria-label={`Decrease quantity for ${it.productName}`}
+                                    title="Decrease quantity (-1)"
+                                  >
+                                    <Minus className="h-3.5 w-3.5" />
+                                  </button>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    pattern="[0-9]*"
+                                    required
+                                    value={draftVal}
+                                    onChange={(e) =>
+                                      handleManualQuantityInput(it.key, e.target.value)
+                                    }
+                                    onBlur={() => handleManualQuantityBlur(it.key)}
+                                    aria-label={`Quantity for ${it.productName}`}
+                                    className="h-9 w-14 border-x border-slate-200 text-center text-xs font-bold text-slate-900 outline-none focus:bg-navy-50/30"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuantityStep(it.key, 1)}
+                                    disabled={maxReached}
+                                    className="flex h-9 w-9 items-center justify-center bg-slate-50 text-navy-900 hover:bg-slate-200 disabled:opacity-35 disabled:cursor-not-allowed"
+                                    aria-label={`Increase quantity for ${it.productName}`}
+                                    title={
+                                      maxReached
+                                        ? `Max stock reached (${it.availableStock})`
+                                        : 'Increase quantity (+1)'
+                                    }
+                                  >
+                                    <Plus className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                                {itemErr ? (
+                                  <span className="mt-1 text-[10px] font-semibold text-red-600 text-center leading-tight">
+                                    {itemErr}
+                                  </span>
+                                ) : maxReached ? (
+                                  <span className="mt-0.5 text-[10px] font-medium text-amber-700">
+                                    Max: {it.availableStock}
+                                  </span>
+                                ) : null}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="px-2 py-2">
                           <input

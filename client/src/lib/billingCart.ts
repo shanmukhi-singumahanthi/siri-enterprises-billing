@@ -185,8 +185,27 @@ export function addProductToCart(
   };
 }
 
+export function parseManualQuantityInput(raw: string): {
+  valid: boolean;
+  value?: number;
+  error?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: false, error: 'Enter a quantity of at least 1.' };
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return { valid: false, error: 'Quantity must be a positive whole number (1 or more).' };
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    return { valid: false, error: 'Quantity must be at least 1.' };
+  }
+  return { valid: true, value: parsed };
+}
+
 /**
- * Updates quantity on a cart line with stock cap enforcement.
+ * Updates quantity on a cart line with integer & stock cap enforcement.
  */
 export function updateCartItemQuantity(
   currentItems: BillCartItem[],
@@ -194,10 +213,11 @@ export function updateCartItemQuantity(
   nextQty: number,
   allowNegativeStockOverride: boolean
 ): CartActionResult {
-  const safeQty = Math.floor(Number(nextQty));
-  if (!Number.isFinite(safeQty) || safeQty < 1) {
-    return { items: currentItems, ok: false, error: 'Quantity must be at least 1.' };
+  const numeric = Number(nextQty);
+  if (!Number.isFinite(numeric) || !Number.isInteger(numeric) || numeric < 1) {
+    return { items: currentItems, ok: false, error: 'Quantity must be a whole number of at least 1.' };
   }
+  const safeQty = numeric;
 
   const target = currentItems.find((it) => it.key === key);
   if (!target) {
@@ -212,12 +232,109 @@ export function updateCartItemQuantity(
     return {
       items: currentItems,
       ok: false,
-      error: `Only ${target.availableStock} ${target.unit} available for "${target.productName}".`,
+      error: `Only ${target.availableStock} ${target.unit} available for "${target.productName}"${target.batchNumber ? ` (Batch ${target.batchNumber})` : ''}.`,
     };
   }
 
   return {
     items: currentItems.map((it) => (it.key === key ? { ...it, quantity: safeQty } : it)),
+    ok: true,
+    action: 'UPDATED',
+    itemName: target.productName,
+  };
+}
+
+/**
+ * Switches a cart item's batch with stock validation and duplicate-batch merging.
+ */
+export function changeCartItemBatch(
+  currentItems: BillCartItem[],
+  key: string,
+  newBatchId: string | null,
+  allowNegativeStockOverride: boolean
+): CartActionResult {
+  const target = currentItems.find((it) => it.key === key);
+  if (!target) {
+    return { items: currentItems, ok: false, error: 'Cart item not found.' };
+  }
+
+  const chosenBatch = newBatchId ? target.batches.find((b) => b.id === newBatchId) || null : null;
+  const nextBatchId = chosenBatch?.id ?? null;
+  const nextBatchNumber = chosenBatch?.batchNumber ?? '';
+  const nextStock = chosenBatch ? chosenBatch.currentQuantity : target.availableStock;
+  const nextRate =
+    chosenBatch && Number(chosenBatch.sellingPrice) > 0
+      ? Number(chosenBatch.sellingPrice)
+      : target.rate;
+
+  // Check if another line already holds the same (productId, nextBatchId)
+  const dupLine =
+    target.productId !== null
+      ? currentItems.find(
+          (it) =>
+            it.key !== key &&
+            it.productId === target.productId &&
+            (it.batchId ?? null) === nextBatchId
+        )
+      : undefined;
+
+  if (dupLine) {
+    const mergedQty = dupLine.quantity + target.quantity;
+    if (!allowNegativeStockOverride && nextStock !== null && mergedQty > nextStock) {
+      return {
+        items: currentItems,
+        ok: false,
+        error: `Cannot merge into batch ${nextBatchNumber} — combined quantity (${mergedQty}) exceeds available stock (${nextStock} ${target.unit}).`,
+      };
+    }
+    const mergedItems = currentItems
+      .filter((it) => it.key !== key)
+      .map((it) =>
+        it.key === dupLine.key
+          ? {
+              ...it,
+              quantity: mergedQty,
+              availableStock: nextStock,
+              rate: nextRate,
+            }
+          : it
+      );
+    return {
+      items: mergedItems,
+      ok: true,
+      action: 'UPDATED',
+      itemName: target.productName,
+    };
+  }
+
+  if (!allowNegativeStockOverride && nextStock !== null && nextStock < 1) {
+    return {
+      items: currentItems,
+      ok: false,
+      error: `Batch ${nextBatchNumber || 'selected'} has 0 ${target.unit} available. Enable negative stock override or choose another batch.`,
+    };
+  }
+
+  const adjustedQty =
+    !allowNegativeStockOverride && nextStock !== null && target.quantity > nextStock
+      ? Math.max(1, nextStock)
+      : target.quantity;
+
+  const updated = currentItems.map((it) =>
+    it.key === key
+      ? {
+          ...it,
+          batchId: nextBatchId,
+          batchNumber: nextBatchNumber,
+          availableStock: nextStock,
+          rate: nextRate,
+          quantity: adjustedQty,
+        }
+      : it
+  );
+
+  return {
+    items: updated,
     ok: true,
     action: 'UPDATED',
     itemName: target.productName,

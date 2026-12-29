@@ -11,13 +11,15 @@ import {
 import {
   Download,
   FileBarChart2,
+  FileSpreadsheet,
+  Loader2,
   Plus,
   Printer,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { downloadUrl, formatDateIN, formatINR } from '@/lib/format';
+import { downloadExcelReport, downloadUrl, formatDateIN, formatINR } from '@/lib/format';
 import { useDebounce } from '@/hooks/useDebounce';
 
 type ReportTab =
@@ -45,6 +47,45 @@ export function ReportsPage() {
   const [groupBy, setGroupBy] = useState<'daily' | 'weekly' | 'monthly' | 'annual'>('monthly');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [exportingExcelKey, setExportingExcelKey] = useState<string | null>(null);
+
+  const ALL_EXCEL_REPORTS = [
+    { key: 'current-stock', label: 'Current Stock Availability' },
+    { key: 'stock-performance', label: 'Stock Performance' },
+    { key: 'low-out-of-stock', label: 'Low & Out-of-Stock' },
+    { key: 'stock-valuation', label: 'Stock Valuation' },
+    { key: 'product-catalogue', label: 'Complete Product Catalogue' },
+    { key: 'batch-expiry', label: 'Batch & Expiry Report' },
+    { key: 'sales', label: 'Sales Report' },
+    { key: 'purchases', label: 'Purchase Report' },
+    { key: 'suppliers', label: 'Supplier-wise Report' },
+    { key: 'customers', label: 'Customer-wise Report' },
+    { key: 'outstanding-payments', label: 'Outstanding Payments' },
+    { key: 'gst-financial', label: 'GST & Financial Report' },
+  ];
+
+  const tabToExcelKey: Record<ReportTab, string> = {
+    sales: 'sales',
+    gst: 'gst-financial',
+    products: 'product-catalogue',
+    customers: 'customers',
+    purchases: 'purchases',
+    payments: 'outstanding-payments',
+    profit: 'gst-financial',
+    inventory: 'stock-valuation',
+  };
+
+  const handleExportExcel = async (reportKey: string) => {
+    setError(null);
+    setExportingExcelKey(reportKey);
+    try {
+      await downloadExcelReport(reportKey, { fromDate, toDate });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Excel export failed.');
+    } finally {
+      setExportingExcelKey(null);
+    }
+  };
 
   // Report payloads
   const [salesData, setSalesData] = useState<any>(null);
@@ -209,19 +250,69 @@ export function ReportsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            type="button"
+            disabled={exportingExcelKey !== null}
+            onClick={() => void handleExportExcel(tabToExcelKey[tab])}
+            className="inline-flex min-h-[40px] items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 disabled:opacity-60 shadow-xs"
           >
-            <Download className="w-4 h-4" />
-            Export Excel / CSV
+            {exportingExcelKey === tabToExcelKey[tab] ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="w-4 h-4" />
+            )}
+            Export Excel (.xlsx)
           </button>
           <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex min-h-[40px] items-center gap-2 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            CSV
+          </button>
+          <button
+            type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#0F2744] text-white text-sm font-semibold hover:bg-[#193A63]"
+            className="inline-flex min-h-[40px] items-center gap-2 px-3.5 py-2 rounded-lg bg-[#0F2744] text-white text-sm font-semibold hover:bg-[#193A63]"
           >
             <Printer className="w-4 h-4" />
             Print / Save PDF
           </button>
+        </div>
+      </div>
+
+      {/* Complete 12-Report Microsoft Excel (.xlsx) Download Center */}
+      <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-xs no-print space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FileSpreadsheet className="h-5 w-5 text-emerald-700 shrink-0" />
+            <div>
+              <h2 className="text-sm font-bold text-[#0F2744]">
+                Download Complete Business Reports in Microsoft Excel (.xlsx)
+              </h2>
+              <p className="text-xs text-slate-600">
+                Uses selected reporting period ({formatDateIN(fromDate)} to {formatDateIN(toDate)}) where applicable and exports all matching database records.
+              </p>
+            </div>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
+          {ALL_EXCEL_REPORTS.map((rep) => (
+            <button
+              key={rep.key}
+              type="button"
+              disabled={exportingExcelKey !== null}
+              onClick={() => void handleExportExcel(rep.key)}
+              className="flex min-h-[40px] items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:border-emerald-400 hover:bg-emerald-50/70 disabled:opacity-60 transition"
+            >
+              <span className="truncate">{rep.label}</span>
+              {exportingExcelKey === rep.key ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-700" />
+              ) : (
+                <Download className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+              )}
+            </button>
+          ))}
         </div>
       </div>
 

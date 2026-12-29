@@ -18,9 +18,11 @@ import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../utils/audit.js';
 import { round2 } from '../utils/gst.js';
 import { sanitizeCsvCell } from '../utils/csv.js';
+import { excelExportRouter } from './excelExport.js';
 
 export const reportsRouter = Router();
 reportsRouter.use(requireOwner);
+reportsRouter.use('/excel', excelExportRouter);
 
 const createExpenseSchema = z.object({
   expenseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid expense date'),
