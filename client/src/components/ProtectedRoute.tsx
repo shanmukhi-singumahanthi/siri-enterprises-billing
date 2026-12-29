@@ -3,14 +3,14 @@ import { useAuth } from '@/context/AuthContext';
 import { Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
 
 export function ProtectedRoute() {
-  const { loading, error, ownerConfigured, authenticated, refreshStatus } = useAuth();
+  const { loading, error, ownerConfigured, authenticated, user, refreshStatus } = useAuth();
   const location = useLocation();
 
   if (loading) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 text-slate-600">
         <Loader2 className="h-8 w-8 animate-spin text-navy-900" />
-        <p className="mt-3 text-sm font-medium">Loading SIRI ENTERPRISES workspace...</p>
+        <p className="mt-3 text-sm font-medium">Verifying authorized session...</p>
       </div>
     );
   }
@@ -45,8 +45,14 @@ export function ProtectedRoute() {
     return <Navigate to="/setup" replace />;
   }
 
-  if (!authenticated) {
-    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  if (!authenticated || !user) {
+    return (
+      <Navigate
+        to="/login"
+        state={{ from: `${location.pathname}${location.search}` }}
+        replace
+      />
+    );
   }
 
   return <Outlet />;

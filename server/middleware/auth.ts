@@ -7,13 +7,14 @@ import {
   SESSION_COOKIE_NAME,
   verifySessionToken,
 } from '../utils/jwt.js';
+import type { AuthorizedRole } from '../../shared/types.js';
 import { AppError } from './errorHandler.js';
 
 export interface AuthenticatedOwner {
   id: string;
   fullName: string;
   email: string;
-  role: 'OWNER';
+  role: AuthorizedRole;
   lastLoginAt: Date | null;
   passwordChangedAt: Date | null;
   createdAt: Date;
@@ -27,22 +28,31 @@ declare global {
   }
 }
 
-// Short-lived in-memory cache for the single Owner record (eliminates 1 DB round-trip per API call)
-interface CachedOwnerRecord {
-  owner: AuthenticatedOwner & { isActive: boolean };
+// Per-user short-lived in-memory cache so ADMIN & OWNER sessions stay completely isolated
+interface CachedUserRecord {
+  user: AuthenticatedOwner & { isActive: boolean };
   expiresAt: number;
 }
 
-const OWNER_CACHE_TTL_MS = 30_000;
-let cachedOwner: CachedOwnerRecord | null = null;
+const USER_CACHE_TTL_MS = 30_000;
+const cachedUsers = new Map<string, CachedUserRecord>();
 
-export function invalidateOwnerCache(): void {
-  cachedOwner = null;
+export function invalidateOwnerCache(userId?: string): void {
+  if (userId) {
+    cachedUsers.delete(userId);
+    return;
+  }
+  cachedUsers.clear();
 }
 
-async function fetchOwnerById(userId: string) {
-  if (cachedOwner && cachedOwner.owner.id === userId && cachedOwner.expiresAt > Date.now()) {
-    return cachedOwner.owner;
+function isAuthorizedRole(role: string): role is AuthorizedRole {
+  return role === 'ADMIN' || role === 'OWNER';
+}
+
+async function fetchAuthorizedUserById(userId: string) {
+  const hit = cachedUsers.get(userId);
+  if (hit && hit.expiresAt > Date.now()) {
+    return hit.user;
   }
 
   const db = getDb();
@@ -62,7 +72,7 @@ async function fetchOwnerById(userId: string) {
     .limit(1);
 
   const row = rows[0];
-  if (!row || row.role !== 'OWNER') {
+  if (!row || !isAuthorizedRole(row.role)) {
     return null;
   }
 
@@ -70,14 +80,14 @@ async function fetchOwnerById(userId: string) {
     id: row.id,
     fullName: row.fullName,
     email: row.email,
-    role: 'OWNER' as const,
+    role: row.role,
     isActive: row.isActive,
     lastLoginAt: row.lastLoginAt,
     passwordChangedAt: row.passwordChangedAt,
     createdAt: row.createdAt,
   };
 
-  cachedOwner = { owner: record, expiresAt: Date.now() + OWNER_CACHE_TTL_MS };
+  cachedUsers.set(userId, { user: record, expiresAt: Date.now() + USER_CACHE_TTL_MS });
   return record;
 }
 
@@ -89,28 +99,28 @@ export async function resolveOwnerFromRequest(req: Request): Promise<Authenticat
 
   try {
     const payload = verifySessionToken(token);
-    const owner = await fetchOwnerById(payload.sub);
+    const user = await fetchAuthorizedUserById(payload.sub);
 
-    if (!owner || !owner.isActive || owner.role !== 'OWNER') {
+    if (!user || !user.isActive || !isAuthorizedRole(user.role)) {
       return null;
     }
 
-    // Revoke any token issued prior to the last password change/reset
-    if (owner.passwordChangedAt && payload.iat) {
-      const changedAtSec = Math.floor(owner.passwordChangedAt.getTime() / 1000);
+    // Revoke any token issued prior to the last password change/reset for THIS user only
+    if (user.passwordChangedAt && payload.iat) {
+      const changedAtSec = Math.floor(user.passwordChangedAt.getTime() / 1000);
       if (payload.iat < changedAtSec - 1) {
         return null;
       }
     }
 
     return {
-      id: owner.id,
-      fullName: owner.fullName,
-      email: owner.email,
-      role: 'OWNER',
-      lastLoginAt: owner.lastLoginAt,
-      passwordChangedAt: owner.passwordChangedAt,
-      createdAt: owner.createdAt,
+      id: user.id,
+      fullName: user.fullName,
+      email: user.email,
+      role: user.role,
+      lastLoginAt: user.lastLoginAt,
+      passwordChangedAt: user.passwordChangedAt,
+      createdAt: user.createdAt,
     };
   } catch {
     return null;
@@ -123,13 +133,56 @@ export async function requireOwner(
   next: NextFunction
 ): Promise<void> {
   try {
-    const owner = await resolveOwnerFromRequest(req);
-    if (!owner) {
+    const user = await resolveOwnerFromRequest(req);
+    if (!user) {
       clearSessionCookie(res);
-      next(new AppError(401, 'Authentication required. Please log in as Owner.', 'UNAUTHORIZED'));
+      next(
+        new AppError(
+          401,
+          'Authentication required. Please sign in with an authorized account.',
+          'UNAUTHORIZED'
+        )
+      );
       return;
     }
-    req.owner = owner;
+    req.owner = user;
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+export const requireAuthorizedUser = requireOwner;
+
+export async function requireAdmin(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const user = await resolveOwnerFromRequest(req);
+    if (!user) {
+      clearSessionCookie(res);
+      next(
+        new AppError(
+          401,
+          'Authentication required. Please sign in as Administrator.',
+          'UNAUTHORIZED'
+        )
+      );
+      return;
+    }
+    if (user.role !== 'ADMIN') {
+      next(
+        new AppError(
+          403,
+          'Administrator privileges are required for this action.',
+          'FORBIDDEN_ADMIN_ONLY'
+        )
+      );
+      return;
+    }
+    req.owner = user;
     next();
   } catch (err) {
     next(err);

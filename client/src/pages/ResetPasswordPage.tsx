@@ -47,7 +47,7 @@ export function ResetPasswordPage() {
       <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
         <BrandMark />
 
-        <h1 className="mt-6 text-xl font-bold text-navy-900">Set New Owner Password</h1>
+        <h1 className="mt-6 text-xl font-bold text-navy-900">Set New Password</h1>
         <p className="mt-1 text-sm text-slate-500">
           Choose a strong password with at least 8 characters, uppercase, lowercase, and a number.
         </p>

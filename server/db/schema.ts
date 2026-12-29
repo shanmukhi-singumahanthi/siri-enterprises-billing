@@ -17,7 +17,8 @@ import {
 import { sql } from 'drizzle-orm';
 
 // ============================================================================
-// 1. USERS (Single-Owner Architecture — strict single OWNER account)
+// 1. USERS (Two-Account Authorized Architecture: 1 ADMIN + 1 Business OWNER)
+//    No employee accounts or public registration permitted.
 // ============================================================================
 export const users = pgTable(
   'users',
@@ -37,10 +38,14 @@ export const users = pgTable(
   },
   (table) => [
     uniqueIndex('users_email_unique_idx').on(table.email),
-    // Enforces single owner account at the database level
+    // Enforces at most one Business Owner account at the database level
     uniqueIndex('users_single_owner_idx')
       .on(table.role)
       .where(sql`${table.role} = 'OWNER'`),
+    // Enforces at most one Administrator account at the database level
+    uniqueIndex('users_single_admin_idx')
+      .on(table.role)
+      .where(sql`${table.role} = 'ADMIN'`),
   ]
 );
 

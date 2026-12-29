@@ -1,12 +1,16 @@
+export type AuthorizedRole = 'ADMIN' | 'OWNER';
+
 export interface OwnerUser {
   id: string;
   fullName: string;
   email: string;
-  role: 'OWNER';
+  role: AuthorizedRole;
   lastLoginAt: string | null;
   passwordChangedAt: string | null;
   createdAt: string;
 }
+
+export type AuthorizedUser = OwnerUser;
 
 export interface AuthStatusResponse {
   ownerConfigured: boolean;

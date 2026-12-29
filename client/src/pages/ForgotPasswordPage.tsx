@@ -8,7 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 export function ForgotPasswordPage() {
   const { recoveryKeyEnabled } = useAuth();
   const [mode, setMode] = useState<'email' | 'recovery_key'>('email');
-  const [email, setEmail] = useState('Sirienterprises4997@gmail.com');
+  const [email, setEmail] = useState('');
   const [recoveryKey, setRecoveryKey] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -71,7 +71,7 @@ export function ForgotPasswordPage() {
       <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
         <BrandMark />
 
-        <h1 className="mt-6 text-xl font-bold text-navy-900">Owner Password Recovery</h1>
+        <h1 className="mt-6 text-xl font-bold text-navy-900">Account Password Recovery</h1>
         <p className="mt-1 text-sm text-slate-500">
           Reset your password via secure email link
           {recoveryKeyEnabled ? ' or your emergency server recovery key.' : '.'}
@@ -126,7 +126,7 @@ export function ForgotPasswordPage() {
           <form onSubmit={handleEmailReset} className="mt-5 space-y-4">
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
-                Registered Owner Email
+                Registered Account Email
               </label>
               <div className="relative mt-1.5">
                 <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -135,6 +135,7 @@ export function ForgotPasswordPage() {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Enter your authorized email"
                   className="w-full rounded-lg border border-slate-300 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-navy-700 focus:ring-2 focus:ring-navy-700/15"
                 />
               </div>
@@ -153,7 +154,7 @@ export function ForgotPasswordPage() {
           <form onSubmit={handleRecoveryKeyReset} className="mt-5 space-y-4">
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
-                Owner Email
+                Authorized Email
               </label>
               <div className="relative mt-1.5">
                 <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -162,6 +163,7 @@ export function ForgotPasswordPage() {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Enter your authorized email"
                   className="w-full rounded-lg border border-slate-300 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-navy-700 focus:ring-2 focus:ring-navy-700/15"
                 />
               </div>
@@ -236,7 +238,7 @@ export function ForgotPasswordPage() {
             className="inline-flex items-center gap-1.5 text-sm font-medium text-navy-700 hover:text-navy-900"
           >
             <ArrowLeft className="h-4 w-4" />
-            Back to Owner Sign In
+            Back to Sign In
           </Link>
         </div>
       </div>

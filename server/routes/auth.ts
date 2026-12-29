@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from '../db/index.js';
 import { companySettings, passwordResetTokens, users } from '../db/schema.js';
@@ -7,6 +7,7 @@ import { env } from '../config/env.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import {
   invalidateOwnerCache,
+  requireAdmin,
   requireOwner,
   resolveOwnerFromRequest,
 } from '../middleware/auth.js';
@@ -21,7 +22,9 @@ import {
 import { clearSessionCookie, setSessionCookie, signSessionToken } from '../utils/jwt.js';
 import { getClientIp, recordAuditLog } from '../utils/audit.js';
 import { sendPasswordResetEmail } from '../utils/mailer.js';
-import { SIRI_COMPANY_DEFAULTS, type OwnerUser } from '../../shared/types.js';
+import { SIRI_COMPANY_DEFAULTS, type AuthorizedRole, type OwnerUser } from '../../shared/types.js';
+
+const AUTHORIZED_ROLES: AuthorizedRole[] = ['ADMIN', 'OWNER'];
 
 export const authRouter = Router();
 
@@ -85,10 +88,15 @@ const passwordChangeLimiter = createRateLimiter({
 // Precomputed dummy bcrypt hash (12 rounds) to neutralize email timing enumeration
 const DUMMY_BCRYPT_HASH = '$2b$12$C6UzMDM.H6dfI/f/IKcEeO7H4Q4H8K9hV/4G3r1vK.wR9Y5xK8eOe';
 
+function toAuthorizedRole(role: string): AuthorizedRole {
+  return role === 'ADMIN' ? 'ADMIN' : 'OWNER';
+}
+
 function serializeOwner(row: {
   id: string;
   fullName: string;
   email: string;
+  role: string;
   lastLoginAt: Date | null;
   passwordChangedAt: Date | null;
   createdAt: Date;
@@ -97,7 +105,7 @@ function serializeOwner(row: {
     id: row.id,
     fullName: row.fullName,
     email: row.email,
-    role: 'OWNER',
+    role: toAuthorizedRole(row.role),
     lastLoginAt: row.lastLoginAt ? row.lastLoginAt.toISOString() : null,
     passwordChangedAt: row.passwordChangedAt ? row.passwordChangedAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
@@ -114,7 +122,7 @@ authRouter.get(
     const db = getDb();
 
     const [ownerRows, settingsRows] = await Promise.all([
-      db.select({ id: users.id }).from(users).where(eq(users.role, 'OWNER')).limit(1),
+      db.select({ id: users.id }).from(users).where(inArray(users.role, AUTHORIZED_ROLES)).limit(1),
       db
         .select({
           companyName: companySettings.companyName,
@@ -156,13 +164,13 @@ authRouter.post(
       const existing = await tx
         .select({ id: users.id })
         .from(users)
-        .where(eq(users.role, 'OWNER'))
+        .where(inArray(users.role, AUTHORIZED_ROLES))
         .limit(1);
 
       if (existing.length > 0) {
         throw new AppError(
           403,
-          'Owner account is already configured. Multi-user registration is disabled.',
+          'Authorized accounts are already configured. Public registration is disabled.',
           'OWNER_ALREADY_EXISTS'
         );
       }
@@ -245,7 +253,7 @@ authRouter.post(
 
 /**
  * POST /api/auth/login
- * Authenticates the single Owner account and sets an HTTP-only session cookie.
+ * Authenticates an authorized account (ADMIN or OWNER) and sets an HTTP-only session cookie.
  */
 authRouter.post(
   '/login',
@@ -258,59 +266,62 @@ authRouter.post(
     const rows = await db
       .select()
       .from(users)
-      .where(and(eq(users.email, normalizedEmail), eq(users.role, 'OWNER')))
+      .where(and(eq(users.email, normalizedEmail), inArray(users.role, AUTHORIZED_ROLES)))
       .limit(1);
 
-    const owner = rows[0];
-    if (!owner || !owner.isActive) {
+    const account = rows[0];
+    if (!account || !account.isActive) {
       await verifyPassword(data.password, DUMMY_BCRYPT_HASH).catch(() => false);
       await recordAuditLog({
         action: 'AUTH_LOGIN_FAILED',
         entityType: 'USER',
-        details: { email: normalizedEmail, reason: 'invalid_email' },
+        details: { email: normalizedEmail, reason: account ? 'account_inactive' : 'invalid_email' },
         req,
       });
       throw new AppError(401, 'Invalid email or password.', 'INVALID_CREDENTIALS');
     }
 
-    const validPassword = await verifyPassword(data.password, owner.passwordHash);
+    const validPassword = await verifyPassword(data.password, account.passwordHash);
     if (!validPassword) {
       await recordAuditLog({
-        userId: owner.id,
+        userId: account.id,
         action: 'AUTH_LOGIN_FAILED',
         entityType: 'USER',
-        entityId: owner.id,
-        details: { email: normalizedEmail, reason: 'invalid_password' },
+        entityId: account.id,
+        details: { email: normalizedEmail, role: account.role, reason: 'invalid_password' },
         req,
       });
       throw new AppError(401, 'Invalid email or password.', 'INVALID_CREDENTIALS');
     }
 
     const now = new Date();
-    const [updatedOwner] = await db
+    const [updatedAccount] = await db
       .update(users)
       .set({ lastLoginAt: now, updatedAt: now })
-      .where(eq(users.id, owner.id))
+      .where(eq(users.id, account.id))
       .returning();
 
+    const accountRole = toAuthorizedRole(updatedAccount.role);
     const token = signSessionToken({
-      sub: updatedOwner.id,
-      email: updatedOwner.email,
-      role: 'OWNER',
+      sub: updatedAccount.id,
+      email: updatedAccount.email,
+      role: accountRole,
     });
+    invalidateOwnerCache(updatedAccount.id);
     setSessionCookie(res, token);
 
     await recordAuditLog({
-      userId: updatedOwner.id,
+      userId: updatedAccount.id,
       action: 'AUTH_LOGIN_SUCCESS',
       entityType: 'USER',
-      entityId: updatedOwner.id,
+      entityId: updatedAccount.id,
+      details: { role: accountRole },
       req,
     });
 
     res.json({
       message: 'Signed in successfully.',
-      user: serializeOwner(updatedOwner),
+      user: serializeOwner(updatedAccount),
     });
   })
 );
@@ -321,16 +332,19 @@ authRouter.post(
 authRouter.post(
   '/logout',
   asyncHandler(async (req, res) => {
-    const owner = await resolveOwnerFromRequest(req);
-    invalidateOwnerCache();
+    const account = await resolveOwnerFromRequest(req);
+    if (account) {
+      invalidateOwnerCache(account.id);
+    }
     clearSessionCookie(res);
 
-    if (owner) {
+    if (account) {
       await recordAuditLog({
-        userId: owner.id,
+        userId: account.id,
         action: 'AUTH_LOGOUT',
         entityType: 'USER',
-        entityId: owner.id,
+        entityId: account.id,
+        details: { role: account.role },
         req,
       });
     }
@@ -365,6 +379,19 @@ authRouter.put(
     const db = getDb();
     const now = new Date();
 
+    const existingEmail = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, normalizedEmail))
+      .limit(1);
+    if (existingEmail[0] && existingEmail[0].id !== req.owner!.id) {
+      throw new AppError(
+        409,
+        'That email address is already assigned to another authorized account.',
+        'EMAIL_IN_USE'
+      );
+    }
+
     const [updated] = await db
       .update(users)
       .set({
@@ -376,15 +403,16 @@ authRouter.put(
       .returning();
 
     if (!updated) {
-      throw new AppError(404, 'Owner account not found.', 'NOT_FOUND');
+      throw new AppError(404, 'Account not found.', 'NOT_FOUND');
     }
 
+    const accountRole = toAuthorizedRole(updated.role);
     const token = signSessionToken({
       sub: updated.id,
       email: updated.email,
-      role: 'OWNER',
+      role: accountRole,
     });
-    invalidateOwnerCache();
+    invalidateOwnerCache(updated.id);
     setSessionCookie(res, token);
 
     await recordAuditLog({
@@ -392,12 +420,12 @@ authRouter.put(
       action: 'AUTH_PROFILE_UPDATED',
       entityType: 'USER',
       entityId: updated.id,
-      details: { previousEmail: req.owner!.email, newEmail: updated.email },
+      details: { role: accountRole, previousEmail: req.owner!.email, newEmail: updated.email },
       req,
     });
 
     res.json({
-      message: 'Owner login & password-reset email updated successfully.',
+      message: 'Account profile & login email updated successfully.',
       user: serializeOwner(updated),
     });
   })
@@ -450,13 +478,14 @@ authRouter.post(
       })
       .where(eq(users.id, owner.id));
 
-    // Issue a fresh session token so the current device stays logged in while older sessions are revoked
+    // Issue a fresh session token so the current device stays logged in while older sessions for this user are revoked
+    const accountRole = toAuthorizedRole(owner.role);
     const token = signSessionToken({
       sub: owner.id,
       email: owner.email,
-      role: 'OWNER',
+      role: accountRole,
     });
-    invalidateOwnerCache();
+    invalidateOwnerCache(owner.id);
     setSessionCookie(res, token);
 
     await recordAuditLog({
@@ -464,6 +493,7 @@ authRouter.post(
       action: 'AUTH_PASSWORD_CHANGED',
       entityType: 'USER',
       entityId: owner.id,
+      details: { role: accountRole },
       req,
     });
 
@@ -484,12 +514,18 @@ authRouter.post(
     const db = getDb();
 
     const genericMessage =
-      'If the entered email matches the Owner account, password reset instructions have been sent.';
+      'If the entered email matches an authorized SIRI ENTERPRISES account, password reset instructions have been sent.';
 
     const [owner] = await db
       .select()
       .from(users)
-      .where(and(eq(users.email, normalizedEmail), eq(users.role, 'OWNER'), eq(users.isActive, true)))
+      .where(
+        and(
+          eq(users.email, normalizedEmail),
+          inArray(users.role, AUTHORIZED_ROLES),
+          eq(users.isActive, true)
+        )
+      )
       .limit(1);
 
     if (!owner) {
@@ -591,7 +627,7 @@ authRouter.post(
       return tokenRow.userId;
     });
 
-    invalidateOwnerCache();
+    invalidateOwnerCache(resetUserId);
     clearSessionCookie(res);
 
     await recordAuditLog({
@@ -603,14 +639,14 @@ authRouter.post(
     });
 
     res.json({
-      message: 'Your Owner password has been reset successfully. Please sign in with your new password.',
+      message: 'Your password has been reset successfully. Please sign in with your new password.',
     });
   })
 );
 
 /**
  * POST /api/auth/recover-with-key
- * Emergency Owner recovery using OWNER_RECOVERY_KEY configured in server environment variables.
+ * Emergency account recovery using OWNER_RECOVERY_KEY configured in server environment variables.
  */
 authRouter.post(
   '/recover-with-key',
@@ -626,19 +662,19 @@ authRouter.post(
 
     const data = recoveryKeyResetSchema.parse(req.body);
     if (!safeCompareStrings(data.recoveryKey, env.OWNER_RECOVERY_KEY)) {
-      throw new AppError(401, 'Invalid recovery key or owner email.', 'INVALID_RECOVERY_KEY');
+      throw new AppError(401, 'Invalid recovery key or authorized email.', 'INVALID_RECOVERY_KEY');
     }
 
     const db = getDb();
     const normalizedEmail = data.email.toLowerCase();
-    const [owner] = await db
+    const [account] = await db
       .select()
       .from(users)
-      .where(and(eq(users.email, normalizedEmail), eq(users.role, 'OWNER')))
+      .where(and(eq(users.email, normalizedEmail), inArray(users.role, AUTHORIZED_ROLES)))
       .limit(1);
 
-    if (!owner) {
-      throw new AppError(401, 'Invalid recovery key or owner email.', 'INVALID_RECOVERY_KEY');
+    if (!account) {
+      throw new AppError(401, 'Invalid recovery key or authorized email.', 'INVALID_RECOVERY_KEY');
     }
 
     const now = new Date();
@@ -651,21 +687,316 @@ authRouter.post(
         passwordChangedAt: now,
         updatedAt: now,
       })
-      .where(eq(users.id, owner.id));
+      .where(eq(users.id, account.id));
 
-    invalidateOwnerCache();
+    invalidateOwnerCache(account.id);
     clearSessionCookie(res);
 
     await recordAuditLog({
-      userId: owner.id,
+      userId: account.id,
       action: 'AUTH_RECOVERY_KEY_RESET',
       entityType: 'USER',
-      entityId: owner.id,
+      entityId: account.id,
+      details: { role: account.role },
       req,
     });
 
     res.json({
-      message: 'Owner password recovered successfully. Please sign in with your new password.',
+      message: 'Account password recovered successfully. Please sign in with your new password.',
+    });
+  })
+);
+
+// ============================================================================
+// ADMINISTRATOR-ONLY USER ACCESS MANAGEMENT (Strictly max 1 ADMIN + 1 OWNER)
+// No employee accounts and no public registration.
+// ============================================================================
+
+const createAuthorizedUserSchema = z.object({
+  fullName: z.string().trim().min(2, 'Full name is required').max(150),
+  email: z.string().trim().email('Valid email address is required').max(255),
+  role: z.enum(['ADMIN', 'OWNER']),
+  password: strongPasswordSchema,
+});
+
+const updateAuthorizedUserSchema = z.object({
+  fullName: z.string().trim().min(2, 'Full name is required').max(150).optional(),
+  email: z.string().trim().email('Valid email address is required').max(255).optional(),
+  isActive: z.boolean().optional(),
+});
+
+const adminResetPasswordSchema = z.object({
+  newPassword: strongPasswordSchema,
+});
+
+function serializeManagedUser(row: {
+  id: string;
+  fullName: string;
+  email: string;
+  role: string;
+  isActive: boolean;
+  lastLoginAt: Date | null;
+  passwordChangedAt: Date | null;
+  createdAt: Date;
+}) {
+  return {
+    id: row.id,
+    fullName: row.fullName,
+    email: row.email,
+    role: toAuthorizedRole(row.role),
+    isActive: row.isActive,
+    lastLoginAt: row.lastLoginAt ? row.lastLoginAt.toISOString() : null,
+    passwordChangedAt: row.passwordChangedAt ? row.passwordChangedAt.toISOString() : null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+/**
+ * GET /api/auth/users
+ * Administrator-only: lists the authorized ADMIN and OWNER accounts (never exposes password hashes).
+ */
+authRouter.get(
+  '/users',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const db = getDb();
+    const rows = await db
+      .select({
+        id: users.id,
+        fullName: users.fullName,
+        email: users.email,
+        role: users.role,
+        isActive: users.isActive,
+        lastLoginAt: users.lastLoginAt,
+        passwordChangedAt: users.passwordChangedAt,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(inArray(users.role, AUTHORIZED_ROLES))
+      .orderBy(asc(users.role), asc(users.createdAt));
+
+    res.json({
+      users: rows.map(serializeManagedUser),
+      maxAccounts: 2,
+      allowedRoles: AUTHORIZED_ROLES,
+    });
+  })
+);
+
+/**
+ * POST /api/auth/users
+ * Administrator-only: creates the missing ADMIN or OWNER slot (strictly max 1 ADMIN + 1 OWNER).
+ */
+authRouter.post(
+  '/users',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const data = createAuthorizedUserSchema.parse(req.body);
+    const normalizedEmail = data.email.toLowerCase();
+    const db = getDb();
+
+    const created = await db.transaction(async (tx) => {
+      const existingRole = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.role, data.role))
+        .limit(1);
+
+      if (existingRole.length > 0) {
+        throw new AppError(
+          409,
+          `An authorized ${data.role} account already exists. Only one Administrator and one Business Owner account are permitted.`,
+          'ROLE_SLOT_OCCUPIED'
+        );
+      }
+
+      const existingEmail = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, normalizedEmail))
+        .limit(1);
+
+      if (existingEmail.length > 0) {
+        throw new AppError(
+          409,
+          'This email address is already registered to another account.',
+          'EMAIL_IN_USE'
+        );
+      }
+
+      const passwordHash = await hashPassword(data.password);
+      const now = new Date();
+
+      const [inserted] = await tx
+        .insert(users)
+        .values({
+          fullName: data.fullName,
+          email: normalizedEmail,
+          passwordHash,
+          role: data.role,
+          isActive: true,
+          passwordChangedAt: now,
+        })
+        .returning();
+
+      return inserted;
+    });
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'AUTH_USER_CREATED',
+      entityType: 'USER',
+      entityId: created.id,
+      details: { role: created.role, email: created.email, createdByRole: req.owner!.role },
+      req,
+    });
+
+    res.status(201).json({
+      message: `${created.role === 'ADMIN' ? 'Administrator' : 'Business Owner'} account created successfully.`,
+      user: serializeManagedUser(created),
+    });
+  })
+);
+
+/**
+ * PUT /api/auth/users/:id
+ * Administrator-only: updates name, email, or active status of an authorized account.
+ */
+authRouter.put(
+  '/users/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const targetId = String(req.params.id || '').trim();
+    const data = updateAuthorizedUserSchema.parse(req.body);
+    const db = getDb();
+
+    const [target] = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.id, targetId), inArray(users.role, AUTHORIZED_ROLES)))
+      .limit(1);
+
+    if (!target) {
+      throw new AppError(404, 'Authorized account not found.', 'NOT_FOUND');
+    }
+
+    if (data.isActive === false && target.id === req.owner!.id) {
+      throw new AppError(
+        400,
+        'You cannot deactivate your own active Administrator account.',
+        'CANNOT_DEACTIVATE_SELF'
+      );
+    }
+
+    const nextEmail = data.email ? data.email.toLowerCase() : target.email;
+    if (nextEmail !== target.email) {
+      const conflict = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, nextEmail))
+        .limit(1);
+      if (conflict[0] && conflict[0].id !== target.id) {
+        throw new AppError(
+          409,
+          'That email address is already assigned to another account.',
+          'EMAIL_IN_USE'
+        );
+      }
+    }
+
+    const now = new Date();
+    const [updated] = await db
+      .update(users)
+      .set({
+        fullName: data.fullName ?? target.fullName,
+        email: nextEmail,
+        isActive: data.isActive ?? target.isActive,
+        updatedAt: now,
+      })
+      .where(eq(users.id, target.id))
+      .returning();
+
+    invalidateOwnerCache(updated.id);
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'AUTH_USER_UPDATED',
+      entityType: 'USER',
+      entityId: updated.id,
+      details: {
+        targetRole: updated.role,
+        previousEmail: target.email,
+        newEmail: updated.email,
+        isActive: updated.isActive,
+      },
+      req,
+    });
+
+    res.json({
+      message: 'Authorized account updated successfully.',
+      user: serializeManagedUser(updated),
+    });
+  })
+);
+
+/**
+ * POST /api/auth/users/:id/reset-password
+ * Administrator-only: sets a new password for an authorized account and revokes its older sessions.
+ */
+authRouter.post(
+  '/users/:id/reset-password',
+  requireAdmin,
+  passwordChangeLimiter,
+  asyncHandler(async (req, res) => {
+    const targetId = String(req.params.id || '').trim();
+    const data = adminResetPasswordSchema.parse(req.body);
+    const db = getDb();
+
+    const [target] = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.id, targetId), inArray(users.role, AUTHORIZED_ROLES)))
+      .limit(1);
+
+    if (!target) {
+      throw new AppError(404, 'Authorized account not found.', 'NOT_FOUND');
+    }
+
+    const now = new Date();
+    const newHash = await hashPassword(data.newPassword);
+
+    await db
+      .update(users)
+      .set({
+        passwordHash: newHash,
+        passwordChangedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(users.id, target.id));
+
+    invalidateOwnerCache(target.id);
+
+    // If Admin reset their own password, refresh their current cookie so their own session stays live
+    if (target.id === req.owner!.id) {
+      const token = signSessionToken({
+        sub: target.id,
+        email: target.email,
+        role: toAuthorizedRole(target.role),
+      });
+      setSessionCookie(res, token);
+    }
+
+    await recordAuditLog({
+      userId: req.owner!.id,
+      action: 'AUTH_ADMIN_PASSWORD_RESET',
+      entityType: 'USER',
+      entityId: target.id,
+      details: { targetRole: target.role, targetEmail: target.email },
+      req,
+    });
+
+    res.json({
+      message: `Password updated for ${target.fullName}. Any older sessions for that account have been revoked.`,
     });
   })
 );

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiRequest } from '@/lib/api';
+import { apiRequest, invalidateApiCache } from '@/lib/api';
 import type { OwnerUser } from '@shared/types';
 
 interface AuthState {
@@ -53,8 +53,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loading: false,
         error: null,
         ownerConfigured: data.ownerConfigured,
-        authenticated: data.authenticated,
-        user: data.user,
+        authenticated: Boolean(data.authenticated && data.user),
+        user: data.authenticated ? data.user : null,
         companyName: data.companyName,
         tagline: data.tagline,
         logoUrl: data.logoUrl,
@@ -64,6 +64,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setState((prev) => ({
         ...prev,
         loading: false,
+        authenticated: false,
+        user: null,
         error:
           err instanceof Error
             ? err.message
@@ -76,14 +78,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void refreshStatus();
   }, [refreshStatus]);
 
+  // Immediately clear session and bounce to /login whenever any protected API returns 401
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      invalidateApiCache();
+      setState((prev) => ({
+        ...prev,
+        loading: false,
+        authenticated: false,
+        user: null,
+      }));
+    };
+    window.addEventListener('siri:unauthorized', handleUnauthorized);
+    return () => {
+      window.removeEventListener('siri:unauthorized', handleUnauthorized);
+    };
+  }, []);
+
   const login = useCallback(
     async (email: string, password: string) => {
+      invalidateApiCache();
       const res = await apiRequest<{ user: OwnerUser }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
       });
       setState((prev) => ({
         ...prev,
+        loading: false,
         authenticated: true,
         ownerConfigured: true,
         user: res.user,
@@ -95,12 +116,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const setupOwner = useCallback(
     async (fullName: string, email: string, password: string) => {
+      invalidateApiCache();
       const res = await apiRequest<{ user: OwnerUser }>('/api/auth/setup', {
         method: 'POST',
         body: JSON.stringify({ fullName, email, password }),
       });
       setState((prev) => ({
         ...prev,
+        loading: false,
         authenticated: true,
         ownerConfigured: true,
         user: res.user,
@@ -111,12 +134,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    await apiRequest('/api/auth/logout', { method: 'POST' });
-    setState((prev) => ({
-      ...prev,
-      authenticated: false,
-      user: null,
-    }));
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+    } finally {
+      invalidateApiCache();
+      setState((prev) => ({
+        ...prev,
+        loading: false,
+        authenticated: false,
+        user: null,
+      }));
+    }
   }, []);
 
   return (

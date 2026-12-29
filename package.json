@@ -30,6 +30,7 @@
     "test:editability": "tsx server/tests/editability.complete.verify.ts",
     "test:security-phase6": "tsx server/tests/phase6.security.verify.ts",
     "test:desktop-phase7": "tsx server/tests/phase7.desktop.verify.ts",
+    "test:auth-two-roles": "tsx server/tests/two_roles_auth.verify.ts",
     "desktop:start": "tsx server/desktop.ts",
     "desktop:start:offline": "tsx server/desktop.ts --offline",
     "desktop:install": "powershell -ExecutionPolicy Bypass -File desktop/install-shortcuts.ps1",

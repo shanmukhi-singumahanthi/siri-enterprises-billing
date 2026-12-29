@@ -2,12 +2,14 @@ import jwt, { type SignOptions } from 'jsonwebtoken';
 import type { CookieOptions, Response } from 'express';
 import { env, getJwtSecret } from '../config/env.js';
 
+import type { AuthorizedRole } from '../../shared/types.js';
+
 export const SESSION_COOKIE_NAME = 'siri_owner_session';
 
 export interface SessionPayload {
   sub: string;
   email: string;
-  role: 'OWNER';
+  role: AuthorizedRole;
   iat?: number;
   exp?: number;
 }
@@ -21,7 +23,7 @@ export function signSessionToken(payload: Omit<SessionPayload, 'iat' | 'exp'>): 
 
 export function verifySessionToken(token: string): SessionPayload {
   const decoded = jwt.verify(token, getJwtSecret()) as SessionPayload;
-  if (!decoded || !decoded.sub || decoded.role !== 'OWNER') {
+  if (!decoded || !decoded.sub || (decoded.role !== 'OWNER' && decoded.role !== 'ADMIN')) {
     throw new Error('Invalid session token');
   }
   return decoded;

@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS local_users_email_idx ON users(email);
+CREATE UNIQUE INDEX IF NOT EXISTS local_users_single_owner_idx ON users(role) WHERE role = 'OWNER';
+CREATE UNIQUE INDEX IF NOT EXISTS local_users_single_admin_idx ON users(role) WHERE role = 'ADMIN';
 
 CREATE TABLE IF NOT EXISTS company_settings (
   id INTEGER PRIMARY KEY,

@@ -10,7 +10,7 @@ export function LoginPage() {
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from || '/';
 
-  const [email, setEmail] = useState('Sirienterprises4997@gmail.com');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -55,7 +55,7 @@ export function LoginPage() {
           <div className="mt-16 max-w-md">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-blue-200">
               <ShieldCheck className="h-3.5 w-3.5" />
-              Single Owner Portal
+              Authorized Business Portal
             </span>
             <h1 className="mt-5 text-3xl font-bold leading-tight text-white">
               Orthopaedic Surgical Instruments &amp; Implants Billing System
@@ -83,9 +83,9 @@ export function LoginPage() {
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
-            <h2 className="text-xl font-bold text-navy-900">Owner Sign In</h2>
+            <h2 className="text-xl font-bold text-navy-900">Sign In</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Authorized access for SIRI ENTERPRISES business owner only.
+              Authorized access for SIRI ENTERPRISES Administrator &amp; Business Owner only.
             </p>
 
             {error && (
@@ -98,7 +98,7 @@ export function LoginPage() {
             <form onSubmit={handleSubmit} className="mt-6 space-y-4">
               <div>
                 <label htmlFor="email" className="block text-xs font-semibold uppercase tracking-wide text-slate-600">
-                  Owner Email
+                  Authorized Email
                 </label>
                 <div className="relative mt-1.5">
                   <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -109,7 +109,7 @@ export function LoginPage() {
                     autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Sirienterprises4997@gmail.com"
+                    placeholder="Enter your authorized email"
                     className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-3 text-sm text-slate-900 outline-none focus:border-navy-700 focus:ring-2 focus:ring-navy-700/15"
                   />
                 </div>
@@ -136,7 +136,7 @@ export function LoginPage() {
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter owner password"
+                    placeholder="Enter your password"
                     className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-10 pr-10 text-sm text-slate-900 outline-none focus:border-navy-700 focus:ring-2 focus:ring-navy-700/15"
                   />
                   <button

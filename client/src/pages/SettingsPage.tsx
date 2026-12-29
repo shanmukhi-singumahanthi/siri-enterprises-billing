@@ -17,11 +17,14 @@ import {
   Lock,
   History,
   WifiOff,
+  Users,
+  KeyRound,
+  UserPlus,
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { OfflineManagementPanel } from '@/components/OfflineManagementPanel';
-import { INDIAN_STATES } from '@shared/types';
+import { INDIAN_STATES, type AuthorizedRole } from '@shared/types';
 
 interface CompanySettingsData {
   id: number;
@@ -77,6 +80,17 @@ interface AuditLogRow {
   createdAt: string;
 }
 
+interface ManagedAccountRow {
+  id: string;
+  fullName: string;
+  email: string;
+  role: AuthorizedRole;
+  isActive: boolean;
+  lastLoginAt: string | null;
+  passwordChangedAt: string | null;
+  createdAt: string;
+}
+
 type TabKey = 'company' | 'billing' | 'categories' | 'offline' | 'backup' | 'security';
 
 export function SettingsPage() {
@@ -122,6 +136,133 @@ export function SettingsPage() {
   const [ownerFullName, setOwnerFullName] = useState(user?.fullName || '');
   const [ownerEmail, setOwnerEmail] = useState(user?.email || '');
   const [savingProfile, setSavingProfile] = useState(false);
+
+  // Administrator-only User Access Management state (strictly max 1 ADMIN + 1 OWNER)
+  const isAdmin = user?.role === 'ADMIN';
+  const [managedUsers, setManagedUsers] = useState<ManagedAccountRow[]>([]);
+  const [managedUsersReadOnlyOffline, setManagedUsersReadOnlyOffline] = useState(false);
+  const [loadingManagedUsers, setLoadingManagedUsers] = useState(false);
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
+  const [editAccName, setEditAccName] = useState('');
+  const [editAccEmail, setEditAccEmail] = useState('');
+  const [editAccActive, setEditAccActive] = useState(true);
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [resetTargetId, setResetTargetId] = useState<string | null>(null);
+  const [adminResetPassword, setAdminResetPassword] = useState('');
+  const [adminResetConfirm, setAdminResetConfirm] = useState('');
+  const [resettingAccountPwd, setResettingAccountPwd] = useState(false);
+  const [newAccRole, setNewAccRole] = useState<AuthorizedRole>('OWNER');
+  const [newAccName, setNewAccName] = useState('');
+  const [newAccEmail, setNewAccEmail] = useState('');
+  const [newAccPassword, setNewAccPassword] = useState('');
+  const [creatingAccount, setCreatingAccount] = useState(false);
+
+  async function loadManagedUsers() {
+    if (!isAdmin) return;
+    setLoadingManagedUsers(true);
+    try {
+      const res = await apiRequest<{
+        users: ManagedAccountRow[];
+        readOnlyOffline?: boolean;
+      }>('/api/auth/users');
+      setManagedUsers(res.users);
+      setManagedUsersReadOnlyOffline(Boolean(res.readOnlyOffline));
+      const hasOwner = res.users.some((u) => u.role === 'OWNER');
+      setNewAccRole(hasOwner ? 'ADMIN' : 'OWNER');
+    } catch {
+      // ignore if user is not admin or offline error
+    } finally {
+      setLoadingManagedUsers(false);
+    }
+  }
+
+  async function handleSaveManagedAccount(e: FormEvent) {
+    e.preventDefault();
+    if (!editingAccountId) return;
+    setFeedback(null);
+    setSavingAccount(true);
+    try {
+      const res = await apiRequest<{ message: string }>(`/api/auth/users/${editingAccountId}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          fullName: editAccName.trim(),
+          email: editAccEmail.trim(),
+          isActive: editAccActive,
+        }),
+      });
+      setEditingAccountId(null);
+      await loadManagedUsers();
+      await refreshStatus();
+      setFeedback({ type: 'success', text: res.message });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to update authorized account.',
+      });
+    } finally {
+      setSavingAccount(false);
+    }
+  }
+
+  async function handleAdminResetAccountPassword(e: FormEvent) {
+    e.preventDefault();
+    if (!resetTargetId) return;
+    setFeedback(null);
+    if (adminResetPassword !== adminResetConfirm) {
+      setFeedback({ type: 'error', text: 'New password and confirmation do not match.' });
+      return;
+    }
+    setResettingAccountPwd(true);
+    try {
+      const res = await apiRequest<{ message: string }>(
+        `/api/auth/users/${resetTargetId}/reset-password`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ newPassword: adminResetPassword }),
+        }
+      );
+      setResetTargetId(null);
+      setAdminResetPassword('');
+      setAdminResetConfirm('');
+      setFeedback({ type: 'success', text: res.message });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to reset account password.',
+      });
+    } finally {
+      setResettingAccountPwd(false);
+    }
+  }
+
+  async function handleCreateMissingAccount(e: FormEvent) {
+    e.preventDefault();
+    setFeedback(null);
+    setCreatingAccount(true);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/auth/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: newAccName.trim(),
+          email: newAccEmail.trim(),
+          role: newAccRole,
+          password: newAccPassword,
+        }),
+      });
+      setNewAccName('');
+      setNewAccEmail('');
+      setNewAccPassword('');
+      await loadManagedUsers();
+      setFeedback({ type: 'success', text: res.message });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to create authorized account.',
+      });
+    } finally {
+      setCreatingAccount(false);
+    }
+  }
 
   useEffect(() => {
     if (user) {
@@ -184,8 +325,11 @@ export function SettingsPage() {
       apiRequest<{ logs: AuditLogRow[] }>('/api/settings/audit-logs?limit=40')
         .then((res) => setAuditLogs(res.logs))
         .catch(() => {});
+      if (isAdmin) {
+        void loadManagedUsers();
+      }
     }
-  }, [activeTab]);
+  }, [activeTab, isAdmin]);
 
   function handleLogoUpload(field: 'logoUrl' | 'partnerLogoUrl', e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -352,7 +496,7 @@ export function SettingsPage() {
     { key: 'categories', label: 'Categories', icon: Tags },
     { key: 'offline', label: 'Offline, Sync & Local Backups', icon: WifiOff },
     { key: 'backup', label: 'Cloud Backup & Restore', icon: DatabaseBackup },
-    { key: 'security', label: 'Owner Security', icon: ShieldCheck },
+    { key: 'security', label: 'Account & Security', icon: ShieldCheck },
   ];
 
   return (
@@ -361,7 +505,7 @@ export function SettingsPage() {
         <h1 className="text-2xl font-bold text-navy-900">Business Settings</h1>
         <p className="mt-1 text-sm text-slate-600">
           Update SIRI ENTERPRISES profile, logos, GST &amp; bank details, invoice format, product
-          categories, backups, and Owner security.
+          categories, backups, and account security.
         </p>
       </div>
 
@@ -977,13 +1121,24 @@ export function SettingsPage() {
               onSubmit={handleSaveOwnerProfile}
               className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-3"
             >
-              <div className="flex items-center gap-2 text-navy-900">
-                <ShieldCheck className="h-5 w-5" />
-                <h2 className="text-base font-semibold">Single Owner Account</h2>
+              <div className="flex items-center justify-between gap-2 text-navy-900">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-5 w-5" />
+                  <h2 className="text-base font-semibold">My Account</h2>
+                </div>
+                <span
+                  className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                    user?.role === 'ADMIN'
+                      ? 'bg-navy-900 text-white'
+                      : 'bg-blue-100 text-navy-900'
+                  }`}
+                >
+                  {user?.role === 'ADMIN' ? 'Administrator' : 'Business Owner'}
+                </span>
               </div>
               <div>
                 <label className="block text-xs font-semibold uppercase text-slate-600">
-                  Owner Name
+                  Full Name
                 </label>
                 <input
                   type="text"
@@ -996,7 +1151,7 @@ export function SettingsPage() {
               </div>
               <div>
                 <label className="block text-xs font-semibold uppercase text-slate-600">
-                  Owner Login &amp; Password Reset Email
+                  Login &amp; Password Reset Email
                 </label>
                 <input
                   type="email"
@@ -1006,7 +1161,7 @@ export function SettingsPage() {
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Forgot-password links are sent to this email address.
+                  Forgot-password links for your account are sent to this email address.
                 </p>
               </div>
               <div className="text-xs text-slate-500">
@@ -1023,7 +1178,7 @@ export function SettingsPage() {
                 className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
               >
                 {savingProfile && <Loader2 className="h-4 w-4 animate-spin" />}
-                Save Owner Email &amp; Name
+                Save Account Email &amp; Name
               </button>
             </form>
 
@@ -1033,7 +1188,7 @@ export function SettingsPage() {
             >
               <div className="flex items-center gap-2 text-navy-900">
                 <Lock className="h-5 w-5" />
-                <h2 className="text-base font-semibold">Change Owner Password</h2>
+                <h2 className="text-base font-semibold">Change My Password</h2>
               </div>
               <div>
                 <label className="block text-xs font-semibold uppercase text-slate-600">
@@ -1083,6 +1238,253 @@ export function SettingsPage() {
               </button>
             </form>
           </div>
+
+          {isAdmin && (
+            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-navy-900">
+                  <Users className="h-5 w-5" />
+                  <div>
+                    <h2 className="text-base font-semibold">
+                      Authorized Accounts (Administrator &amp; Business Owner)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Strictly limited to 1 Administrator and 1 Business Owner. No employee accounts or public registration.
+                    </p>
+                  </div>
+                </div>
+                {managedUsersReadOnlyOffline && (
+                  <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">
+                    Read-Only While Offline
+                  </span>
+                )}
+              </div>
+
+              {loadingManagedUsers ? (
+                <div className="flex items-center gap-2 py-4 text-sm text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Loading authorized accounts...
+                </div>
+              ) : (
+                <div className="grid gap-4 md:grid-cols-2">
+                  {managedUsers.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                acc.role === 'ADMIN'
+                                  ? 'bg-navy-900 text-white'
+                                  : 'bg-blue-100 text-navy-900'
+                              }`}
+                            >
+                              {acc.role === 'ADMIN' ? 'Administrator' : 'Business Owner'}
+                            </span>
+                            <span
+                              className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                acc.isActive
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-red-100 text-red-700'
+                              }`}
+                            >
+                              {acc.isActive ? 'Active' : 'Inactive'}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 text-sm font-semibold text-slate-900">
+                            {acc.fullName}
+                          </p>
+                          <p className="text-xs text-slate-600">{acc.email}</p>
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] text-slate-500">
+                        Last Sign-In:{' '}
+                        {acc.lastLoginAt
+                          ? new Date(acc.lastLoginAt).toLocaleString('en-IN')
+                          : 'Never signed in yet'}
+                      </p>
+
+                      {!managedUsersReadOnlyOffline && (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingAccountId(acc.id);
+                              setEditAccName(acc.fullName);
+                              setEditAccEmail(acc.email);
+                              setEditAccActive(acc.isActive);
+                              setResetTargetId(null);
+                            }}
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                          >
+                            Edit Details
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTargetId(acc.id);
+                              setAdminResetPassword('');
+                              setAdminResetConfirm('');
+                              setEditingAccountId(null);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-navy-200 bg-white px-3 py-1.5 text-xs font-semibold text-navy-900 hover:bg-navy-50"
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            Reset Password
+                          </button>
+                        </div>
+                      )}
+
+                      {editingAccountId === acc.id && !managedUsersReadOnlyOffline && (
+                        <form
+                          onSubmit={handleSaveManagedAccount}
+                          className="mt-3 space-y-2.5 border-t border-slate-200 pt-3"
+                        >
+                          <input
+                            type="text"
+                            required
+                            minLength={2}
+                            value={editAccName}
+                            onChange={(e) => setEditAccName(e.target.value)}
+                            placeholder="Full Name"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                          />
+                          <input
+                            type="email"
+                            required
+                            value={editAccEmail}
+                            onChange={(e) => setEditAccEmail(e.target.value)}
+                            placeholder="Email Address"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                          />
+                          {acc.id !== user?.id && (
+                            <label className="flex items-center gap-2 text-xs text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={editAccActive}
+                                onChange={(e) => setEditAccActive(e.target.checked)}
+                              />
+                              Account Active (allow login)
+                            </label>
+                          )}
+                          <div className="flex gap-2">
+                            <button
+                              type="submit"
+                              disabled={savingAccount}
+                              className="rounded-lg bg-navy-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
+                            >
+                              {savingAccount ? 'Saving...' : 'Save Changes'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingAccountId(null)}
+                              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      {resetTargetId === acc.id && !managedUsersReadOnlyOffline && (
+                        <form
+                          onSubmit={handleAdminResetAccountPassword}
+                          className="mt-3 space-y-2.5 border-t border-slate-200 pt-3"
+                        >
+                          <input
+                            type="password"
+                            required
+                            minLength={8}
+                            value={adminResetPassword}
+                            onChange={(e) => setAdminResetPassword(e.target.value)}
+                            placeholder="New strong password (8+ chars, upper, lower, number)"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                          />
+                          <input
+                            type="password"
+                            required
+                            minLength={8}
+                            value={adminResetConfirm}
+                            onChange={(e) => setAdminResetConfirm(e.target.value)}
+                            placeholder="Confirm new password"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                          />
+                          <div className="flex gap-2">
+                            <button
+                              type="submit"
+                              disabled={resettingAccountPwd}
+                              className="rounded-lg bg-navy-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
+                            >
+                              {resettingAccountPwd ? 'Updating...' : 'Set New Password'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setResetTargetId(null)}
+                              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {!managedUsersReadOnlyOffline && managedUsers.length < 2 && (
+                <form
+                  onSubmit={handleCreateMissingAccount}
+                  className="rounded-lg border border-dashed border-slate-300 bg-slate-50/50 p-4 space-y-3"
+                >
+                  <div className="flex items-center gap-2 text-sm font-semibold text-navy-900">
+                    <UserPlus className="h-4 w-4" />
+                    Provision Missing Authorized Account ({newAccRole === 'OWNER' ? 'Business Owner' : 'Administrator'})
+                  </div>
+                  <div className="grid gap-3 md:grid-cols-3">
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      value={newAccName}
+                      onChange={(e) => setNewAccName(e.target.value)}
+                      placeholder="Full Name"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    />
+                    <input
+                      type="email"
+                      required
+                      value={newAccEmail}
+                      onChange={(e) => setNewAccEmail(e.target.value)}
+                      placeholder="Login Email"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={newAccPassword}
+                      onChange={(e) => setNewAccPassword(e.target.value)}
+                      placeholder="Temporary strong password"
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={creatingAccount}
+                    className="inline-flex items-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-xs font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
+                  >
+                    {creatingAccount && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    Create {newAccRole === 'OWNER' ? 'Business Owner' : 'Administrator'} Account
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
 
           <div className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden">
             <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3.5">

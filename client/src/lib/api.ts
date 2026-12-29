@@ -68,6 +68,18 @@ async function executeFetch<T>(url: string, options: RequestInit = {}): Promise<
   }
 
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      typeof window !== 'undefined' &&
+      !url.startsWith('/api/auth/login') &&
+      !url.startsWith('/api/auth/status') &&
+      !url.startsWith('/api/auth/setup') &&
+      !url.startsWith('/api/auth/recover-with-key')
+    ) {
+      getCache.clear();
+      window.dispatchEvent(new CustomEvent('siri:unauthorized'));
+    }
+
     const errObj = (payload && typeof payload === 'object' ? payload : {}) as {
       error?: string;
       code?: string;

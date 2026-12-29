@@ -1,4 +1,4 @@
-import { sql, eq } from 'drizzle-orm';
+import { sql, inArray } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import {
   users,
@@ -115,7 +115,7 @@ export async function pullSnapshotFromNeon(options: NeonPullOptions = {}): Promi
       stockMovementsCnt,
       expensesCnt,
     ] = await Promise.all([
-      countQuery(`users WHERE role = 'OWNER'`),
+      countQuery(`users WHERE role IN ('ADMIN', 'OWNER')`),
       countQuery('company_settings'),
       countQuery('product_categories'),
       countQuery('suppliers'),
@@ -167,7 +167,7 @@ export async function pullSnapshotFromNeon(options: NeonPullOptions = {}): Promi
     batchRows,
     customerRows,
   ] = await Promise.all([
-    pgDb.select().from(users).where(eq(users.role, 'OWNER')),
+    pgDb.select().from(users).where(inArray(users.role, ['ADMIN', 'OWNER'])),
     pgDb.select().from(companySettings),
     pgDb.select().from(productCategories),
     pgDb.select().from(suppliers),

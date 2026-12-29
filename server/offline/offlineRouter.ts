@@ -5,6 +5,7 @@ import { openOfflineDb, rebuildProductsFtsIndex, searchOfflineProductsFts } from
 import { offlineRuntime } from './runtime.js';
 import {
   getOfflineOwnerByEmail,
+  requireOfflineAdmin,
   requireOfflineOwner,
   resolveOfflineOwnerFromRequest,
 } from './auth.js';
@@ -22,7 +23,7 @@ import { createRateLimiter } from '../middleware/rateLimit.js';
 import { verifyPassword } from '../utils/crypto.js';
 import { clearSessionCookie, setSessionCookie, signSessionToken } from '../utils/jwt.js';
 import { amountToIndianWords, calculateInvoiceTotals, round2 } from '../utils/gst.js';
-import { SIRI_COMPANY_DEFAULTS, type OwnerUser } from '../../shared/types.js';
+import { SIRI_COMPANY_DEFAULTS, type AuthorizedRole, type OwnerUser } from '../../shared/types.js';
 
 function getSqlite() {
   return openOfflineDb(offlineRuntime.getDbPathOverride()).sqlite;
@@ -32,6 +33,7 @@ function serializeOwner(owner: {
   id: string;
   fullName: string;
   email: string;
+  role: AuthorizedRole;
   lastLoginAt: Date | null;
   passwordChangedAt: Date | null;
   createdAt: Date;
@@ -40,7 +42,7 @@ function serializeOwner(owner: {
     id: owner.id,
     fullName: owner.fullName,
     email: owner.email,
-    role: 'OWNER',
+    role: owner.role,
     lastLoginAt: owner.lastLoginAt ? owner.lastLoginAt.toISOString() : null,
     passwordChangedAt: owner.passwordChangedAt ? owner.passwordChangedAt.toISOString() : null,
     createdAt: owner.createdAt.toISOString(),
@@ -359,7 +361,7 @@ export function createOfflineApiRouter(): Router {
     asyncHandler(async (req, res) => {
       const sqlite = getSqlite();
       const ownerRow = sqlite
-        .prepare(`SELECT id FROM users WHERE role = 'OWNER' LIMIT 1`)
+        .prepare(`SELECT id FROM users WHERE role IN ('ADMIN', 'OWNER') LIMIT 1`)
         .get() as { id: string } | undefined;
       const branding = sqlite
         .prepare(`SELECT company_name, tagline, logo_url FROM company_settings LIMIT 1`)
@@ -416,14 +418,17 @@ export function createOfflineApiRouter(): Router {
         .prepare(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`)
         .run(nowIso, nowIso, owner.id);
 
+      const accountRole: AuthorizedRole = owner.role === 'ADMIN' ? 'ADMIN' : 'OWNER';
       const token = signSessionToken({
         sub: owner.id,
         email: owner.email,
-        role: 'OWNER',
+        role: accountRole,
       });
       setSessionCookie(res, token);
 
-      recordLocalAudit(owner.id, 'OFFLINE_AUTH_LOGIN_SUCCESS', 'USER', owner.id);
+      recordLocalAudit(owner.id, 'OFFLINE_AUTH_LOGIN_SUCCESS', 'USER', owner.id, {
+        role: accountRole,
+      });
 
       res.json({
         message: 'Signed in locally (Offline Mode).',
@@ -432,7 +437,7 @@ export function createOfflineApiRouter(): Router {
           id: owner.id,
           fullName: owner.full_name,
           email: owner.email,
-          role: 'OWNER',
+          role: accountRole,
           lastLoginAt: nowIso,
           passwordChangedAt: owner.password_changed_at,
           createdAt: owner.created_at,
@@ -445,13 +450,51 @@ export function createOfflineApiRouter(): Router {
     const owner = resolveOfflineOwnerFromRequest(req);
     clearSessionCookie(res);
     if (owner) {
-      recordLocalAudit(owner.id, 'OFFLINE_AUTH_LOGOUT', 'USER', owner.id);
+      recordLocalAudit(owner.id, 'OFFLINE_AUTH_LOGOUT', 'USER', owner.id, { role: owner.role });
     }
     res.json({ message: 'Signed out successfully.' });
   });
 
   router.get('/auth/me', requireOfflineOwner, (req, res) => {
     res.json({ user: serializeOwner(req.owner!), offlineMode: true });
+  });
+
+  router.get('/auth/users', requireOfflineAdmin, (_req, res) => {
+    const sqlite = getSqlite();
+    const rows = sqlite
+      .prepare(
+        `SELECT id, full_name, email, role, is_active, last_login_at, password_changed_at, created_at
+         FROM users
+         WHERE role IN ('ADMIN', 'OWNER')
+         ORDER BY role ASC, created_at ASC`
+      )
+      .all() as Array<{
+      id: string;
+      full_name: string;
+      email: string;
+      role: string;
+      is_active: number;
+      last_login_at: string | null;
+      password_changed_at: string | null;
+      created_at: string;
+    }>;
+
+    res.json({
+      offlineMode: true,
+      readOnlyOffline: true,
+      maxAccounts: 2,
+      allowedRoles: ['ADMIN', 'OWNER'],
+      users: rows.map((r) => ({
+        id: r.id,
+        fullName: r.full_name,
+        email: r.email,
+        role: r.role === 'ADMIN' ? 'ADMIN' : 'OWNER',
+        isActive: r.is_active === 1,
+        lastLoginAt: r.last_login_at,
+        passwordChangedAt: r.password_changed_at,
+        createdAt: r.created_at,
+      })),
+    });
   });
 
   // ==========================================================================
