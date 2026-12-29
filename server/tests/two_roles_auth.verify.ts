@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import jwt from 'jsonwebtoken';
 import { createApp } from '../app.js';
-import { env } from '../config/env.js';
+import { env, getJwtSecret } from '../config/env.js';
 import { offlineRuntime } from '../offline/runtime.js';
 import { openOfflineDb, closeOfflineDb, rebuildProductsFtsIndex } from '../offline/db.js';
 import { syncPendingTransactions, type SyncTargetAdapter } from '../offline/syncEngine.js';
@@ -406,7 +406,7 @@ async function runTwoRoleAuthVerification() {
     // -----------------------------------------------------------------------
     const expiredJwt = jwt.sign(
       { sub: ownerId, email: ownerEmail, role: 'OWNER' },
-      env.JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: -60, issuer: 'siri-enterprises-billing' }
     );
     const expiredRes = await httpReq(baseUrl, 'GET', '/api/auth/me', {
@@ -421,7 +421,7 @@ async function runTwoRoleAuthVerification() {
 
     const staffJwt = jwt.sign(
       { sub: ownerId, email: ownerEmail, role: 'STAFF' },
-      env.JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '1h', issuer: 'siri-enterprises-billing' }
     );
     assert.throws(() => verifySessionToken(staffJwt), 'Non-authorized role JWT must be rejected');
