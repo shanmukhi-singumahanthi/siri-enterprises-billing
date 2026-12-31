@@ -566,22 +566,36 @@ export function createOfflineApiRouter(): Router {
     }
 
     if (search) {
-      const cleaned = search
-        .replace(/["'*^():-]/g, ' ')
-        .split(/\s+/)
-        .filter(Boolean);
+      // Keep SS 316L code lookups (e.g. "251.80") completely separate from Titanium ("T251.80")
+      const isPartCodeQuery = /^(?:T)?\d{2,4}[A-Za-z]?\.\d*[A-Za-z0-9-]*$/i.test(search);
       const likePattern = `%${search}%`;
-      if (cleaned.length > 0) {
-        const ftsQuery = cleaned.map((t) => `"${t}"*`).join(' AND ');
+      if (isPartCodeQuery) {
+        const prefixPattern = `${search}%`;
         whereParts.push(`(
-          p.id IN (SELECT product_id FROM products_fts WHERE products_fts MATCH ?)
-          OR p.part_number LIKE ? COLLATE NOCASE
+          p.part_number LIKE ? COLLATE NOCASE
           OR EXISTS (SELECT 1 FROM product_batches pb WHERE pb.product_id = p.id AND pb.batch_number LIKE ? COLLATE NOCASE)
         )`);
-        params.push(ftsQuery, likePattern, likePattern);
+        params.push(prefixPattern, likePattern);
       } else {
-        whereParts.push(`(p.name LIKE ? COLLATE NOCASE OR p.part_number LIKE ? COLLATE NOCASE)`);
-        params.push(likePattern, likePattern);
+        const cleaned = search
+          .replace(/["'*^():-]/g, ' ')
+          .split(/\s+/)
+          .filter(Boolean);
+        if (cleaned.length > 0) {
+          const ftsQuery = cleaned.map((t) => `"${t}"*`).join(' AND ');
+          whereParts.push(`(
+            p.id IN (SELECT product_id FROM products_fts WHERE products_fts MATCH ?)
+            OR p.part_number LIKE ? COLLATE NOCASE
+            OR p.material LIKE ? COLLATE NOCASE
+            OR EXISTS (SELECT 1 FROM product_batches pb WHERE pb.product_id = p.id AND pb.batch_number LIKE ? COLLATE NOCASE)
+          )`);
+          params.push(ftsQuery, likePattern, likePattern, likePattern);
+        } else {
+          whereParts.push(
+            `(p.name LIKE ? COLLATE NOCASE OR p.part_number LIKE ? COLLATE NOCASE OR p.material LIKE ? COLLATE NOCASE)`
+          );
+          params.push(likePattern, likePattern, likePattern);
+        }
       }
     }
 

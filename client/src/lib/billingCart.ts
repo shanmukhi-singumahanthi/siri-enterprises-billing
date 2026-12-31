@@ -16,6 +16,7 @@ export interface CartProductOption {
   productSize: string | null;
   material: string | null;
   unit: string;
+  purchasePrice?: string;
   sellingPrice: string;
   gstRate: string;
   currentStock: number;
@@ -31,10 +32,13 @@ export interface BillCartItem {
   hsnSacCode: string;
   partNumber: string;
   productSize: string;
+  material?: string;
   batchNumber: string;
   unit: string;
   quantity: number;
   rate: number;
+  purchasePrice?: number;
+  mrpPrice?: number;
   discountPercent: number;
   gstRate: number;
   availableStock: number | null;
@@ -162,10 +166,13 @@ export function addProductToCart(
     hsnSacCode: product.hsnSacCode,
     partNumber: product.partNumber,
     productSize: product.productSize || '',
+    material: product.material || undefined,
     batchNumber: selectedBatch?.batchNumber || '',
     unit: product.unit,
     quantity: 1,
     rate: unitRate,
+    purchasePrice: Number(product.purchasePrice || 0),
+    mrpPrice: Number(product.sellingPrice || 0),
     discountPercent: 0,
     gstRate: Number(product.gstRate || 5),
     availableStock,

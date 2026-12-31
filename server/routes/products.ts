@@ -120,17 +120,31 @@ productsRouter.get(
     }
 
     if (search) {
-      // Single-roundtrip search leveraging pg_trgm GIN indexes + inline EXISTS for batchNumber
+      // Distinguish exact SS 316L / Titanium part-code lookups (e.g. "251.80" vs "T251.80")
+      // so searching an SS 316L code never pulls in the Titanium "T..." row (and vice versa).
+      const isPartCodeQuery = /^(?:T)?\d{2,4}[A-Za-z]?\.\d*[A-Za-z0-9-]*$/i.test(search);
       const searchPattern = `%${search}%`;
-      conditions.push(
-        or(
-          ilike(products.name, searchPattern),
-          ilike(products.partNumber, searchPattern),
-          ilike(products.hsnSacCode, searchPattern),
-          ilike(products.productSize, searchPattern),
-          sql`EXISTS (SELECT 1 FROM product_batches pb WHERE pb.product_id = ${products.id} AND pb.batch_number ILIKE ${searchPattern})`
-        )
-      );
+      if (isPartCodeQuery) {
+        const prefixPattern = `${search}%`;
+        conditions.push(
+          or(
+            ilike(products.partNumber, prefixPattern),
+            sql`EXISTS (SELECT 1 FROM product_batches pb WHERE pb.product_id = ${products.id} AND pb.batch_number ILIKE ${searchPattern})`
+          )
+        );
+      } else {
+        // Single-roundtrip search leveraging pg_trgm GIN indexes + inline EXISTS for batchNumber
+        conditions.push(
+          or(
+            ilike(products.name, searchPattern),
+            ilike(products.partNumber, searchPattern),
+            ilike(products.hsnSacCode, searchPattern),
+            ilike(products.productSize, searchPattern),
+            ilike(products.material, searchPattern),
+            sql`EXISTS (SELECT 1 FROM product_batches pb WHERE pb.product_id = ${products.id} AND pb.batch_number ILIKE ${searchPattern})`
+          )
+        );
+      }
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;

@@ -61,6 +61,7 @@ export function NewBillPage() {
 
   // Product Catalogue & Add-to-Cart state
   const [productQuery, setProductQuery] = useState('');
+  const [productMaterialFilter, setProductMaterialFilter] = useState<'' | 'SS 316L' | 'Titanium'>('');
   const [onlyInStockCatalog, setOnlyInStockCatalog] = useState(false);
   const [productResults, setProductResults] = useState<CartProductOption[]>([]);
   const [searchingProducts, setSearchingProducts] = useState(false);
@@ -101,6 +102,8 @@ export function NewBillPage() {
   const [items, setItems] = useState<BillCartItem[]>([]);
   const [qtyDraftByKey, setQtyDraftByKey] = useState<Record<string, string>>({});
   const [qtyErrorByKey, setQtyErrorByKey] = useState<Record<string, string>>({});
+  const [rateDraftByKey, setRateDraftByKey] = useState<Record<string, string>>({});
+  const [discDraftByKey, setDiscDraftByKey] = useState<Record<string, string>>({});
   const [loadingInit, setLoadingInit] = useState(true);
   const [submitting, setSubmitting] = useState<'DRAFT' | 'FINALIZED' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -194,18 +197,20 @@ export function NewBillPage() {
     void init();
   }, [editId, navigate, today]);
 
-  // Debounced product catalogue search (shows top 12 matches or browsable default list)
+  // Debounced product catalogue search (shows up to 24 matches; keeps SS 316L and Titanium distinct)
   useEffect(() => {
     const t = setTimeout(async () => {
       setSearchingProducts(true);
       try {
+        const trimmed = productQuery.trim();
         const params = new URLSearchParams({
-          limit: '12',
+          limit: '24',
           compact: 'true',
-          sortBy: 'currentStock',
-          sortDir: 'desc',
+          sortBy: trimmed ? 'name' : 'currentStock',
+          sortDir: trimmed ? 'asc' : 'desc',
         });
-        if (productQuery.trim()) params.set('search', productQuery.trim());
+        if (trimmed) params.set('search', trimmed);
+        if (productMaterialFilter) params.set('material', productMaterialFilter);
         if (onlyInStockCatalog) params.set('stockStatus', 'in_stock');
 
         const res = await apiRequest<{ products: CartProductOption[] }>(
@@ -219,7 +224,7 @@ export function NewBillPage() {
       }
     }, 220);
     return () => clearTimeout(t);
-  }, [productQuery, onlyInStockCatalog]);
+  }, [productQuery, productMaterialFilter, onlyInStockCatalog]);
 
   function handleSelectCustomer(selectedId: string) {
     setCustomerId(selectedId);
@@ -384,8 +389,60 @@ export function NewBillPage() {
     setItems((prev) => prev.map((it) => (it.key === key ? { ...it, ...patch } : it)));
   }
 
+  function handleRateInput(key: string, raw: string) {
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    setRateDraftByKey((prev) => ({ ...prev, [key]: cleaned }));
+    const parsed = Number(cleaned);
+    if (cleaned !== '' && Number.isFinite(parsed) && parsed >= 0) {
+      updateItem(key, { rate: parsed });
+    } else if (cleaned === '') {
+      updateItem(key, { rate: 0 });
+    }
+  }
+
+  function handleRateBlur(key: string) {
+    setRateDraftByKey((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function applyQuickRate(key: string, value: number) {
+    setRateDraftByKey((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    updateItem(key, { rate: value });
+  }
+
+  function handleDiscInput(key: string, raw: string) {
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    setDiscDraftByKey((prev) => ({ ...prev, [key]: cleaned }));
+    const parsed = Number(cleaned);
+    if (cleaned !== '' && Number.isFinite(parsed)) {
+      updateItem(key, { discountPercent: Math.min(100, Math.max(0, parsed)) });
+    } else if (cleaned === '') {
+      updateItem(key, { discountPercent: 0 });
+    }
+  }
+
+  function handleDiscBlur(key: string) {
+    setDiscDraftByKey((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
   function handleRemoveItem(key: string) {
     clearItemQtyFeedback(key);
+    handleRateBlur(key);
+    handleDiscBlur(key);
     setItems((prev) => removeCartItem(prev, key));
   }
 
@@ -671,6 +728,18 @@ export function NewBillPage() {
             </div>
             <div>
               <label className="block text-[11px] font-semibold uppercase text-slate-600">
+                Buyer Email (Optional)
+              </label>
+              <input
+                type="email"
+                value={buyerEmail}
+                onChange={(e) => setBuyerEmail(e.target.value)}
+                placeholder="hospital@example.com"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold uppercase text-slate-600">
                 Buyer GSTIN (Optional)
               </label>
               <input
@@ -884,7 +953,7 @@ export function NewBillPage() {
               Select Ortho Products &amp; Add to Cart
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Search by product name, part number (e.g. 251.80, T001.04), or batch number. Adding to cart never deducts stock until you finalize the invoice.
+              SS 316L and Titanium are separate items with distinct codes &amp; prices. Search an SS 316L code (e.g. 251.80) or Titanium code (e.g. T251.80), product name, or batch.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -897,7 +966,58 @@ export function NewBillPage() {
               />
               In Stock Only
             </label>
+            <label
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium cursor-pointer transition ${
+                allowNegativeStockOverride
+                  ? 'border-amber-400 bg-amber-50 text-amber-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={allowNegativeStockOverride}
+                onChange={(e) => setAllowNegativeStockOverride(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Allow 0-Stock Billing
+            </label>
           </div>
+        </div>
+
+        {/* Material Filter Tabs: Separate SS 316L vs Titanium */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mr-1">
+            Material:
+          </span>
+          {(
+            [
+              { value: '', label: 'All (SS 316L + Titanium)' },
+              { value: 'SS 316L', label: 'SS 316L Only' },
+              { value: 'Titanium', label: 'Titanium Only' },
+            ] as const
+          ).map((tab) => {
+            const active = productMaterialFilter === tab.value;
+            const activeStyle =
+              tab.value === 'Titanium'
+                ? 'border-purple-600 bg-purple-600 text-white'
+                : tab.value === 'SS 316L'
+                  ? 'border-sky-700 bg-sky-700 text-white'
+                  : 'border-navy-900 bg-navy-900 text-white';
+            return (
+              <button
+                key={tab.label}
+                type="button"
+                onClick={() => setProductMaterialFilter(tab.value)}
+                className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                  active
+                    ? activeStyle
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="relative">
@@ -905,7 +1025,7 @@ export function NewBillPage() {
           <input
             value={productQuery}
             onChange={(e) => setProductQuery(e.target.value)}
-            placeholder="Search by product name, part number, or batch number..."
+            placeholder="Search SS 316L Code (e.g. 251.80), Titanium Code (e.g. T251.80), product name, or batch..."
             className="w-full rounded-lg border border-navy-200 bg-navy-50/35 py-2.5 pl-10 pr-10 text-sm outline-none focus:border-navy-700 focus:bg-white"
           />
           {productQuery && (
@@ -928,7 +1048,7 @@ export function NewBillPage() {
           </div>
         ) : productResults.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-8 text-center text-xs text-slate-500">
-            No matching products found. Try searching by part number, product name, or disable &ldquo;In Stock Only&rdquo;.
+            No matching products found. Try searching by SS 316L code, Titanium code, product name, or switch Material filter to &ldquo;All&rdquo;.
           </div>
         ) : (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -939,6 +1059,8 @@ export function NewBillPage() {
                 selectedBatch && Number(selectedBatch.sellingPrice) > 0
                   ? Number(selectedBatch.sellingPrice)
                   : Number(p.sellingPrice || 0);
+              const sdCost = Number(p.purchasePrice || 0);
+              const isTitanium = Boolean(p.material?.toLowerCase().includes('titan'));
               const cartKey = `${p.id}::${selectedBatch?.id ?? ''}`;
               const existingCartLine = cartItemByProductAndBatch.get(cartKey);
               const qtyInCart = existingCartLine ? Number(existingCartLine.quantity) || 0 : 0;
@@ -949,30 +1071,32 @@ export function NewBillPage() {
               return (
                 <div
                   key={p.id}
-                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs hover:border-navy-300 transition"
+                  className={`flex flex-col justify-between rounded-xl border border-slate-200 border-l-4 ${
+                    isTitanium ? 'border-l-purple-600' : 'border-l-sky-600'
+                  } bg-white p-3.5 shadow-2xs hover:border-navy-300 transition`}
                 >
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-navy-900 leading-snug line-clamp-2">
-                          {p.name}
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                          <span className="font-mono font-semibold text-slate-700">
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                              isTitanium
+                                ? 'bg-purple-100 text-purple-800'
+                                : 'bg-sky-100 text-sky-800'
+                            }`}
+                          >
+                            {isTitanium ? 'Titanium Code' : 'SS 316L Code'}
+                          </span>
+                          <span className="font-mono text-xs font-bold text-slate-900">
                             {p.partNumber}
                           </span>
-                          {p.material && (
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                p.material.toLowerCase().includes('titan')
-                                  ? 'bg-indigo-50 text-indigo-700'
-                                  : 'bg-slate-100 text-slate-700'
-                              }`}
-                            >
-                              {p.material}
-                            </span>
-                          )}
-                          <span>GST {Number(p.gstRate)}%</span>
+                          <span className="text-[11px] text-slate-500">
+                            • GST {Number(p.gstRate)}%
+                          </span>
+                        </div>
+                        <div className="text-sm font-semibold text-navy-900 leading-snug line-clamp-2">
+                          {p.name}
                         </div>
                       </div>
                       <span
@@ -1024,11 +1148,14 @@ export function NewBillPage() {
 
                   <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
                     <div>
-                      <div className="text-base font-bold text-slate-900">
-                        {formatINR(displayRate)}
+                      <div className="text-sm font-bold text-slate-900">
+                        MRP: {formatINR(displayRate)}
+                      </div>
+                      <div className="text-[11px] font-semibold text-emerald-700">
+                        SD Cost: {formatINR(sdCost)}
                       </div>
                       {qtyInCart > 0 && (
-                        <div className="text-[11px] font-semibold text-emerald-700">
+                        <div className="text-[11px] font-semibold text-navy-800">
                           In Cart: {qtyInCart} {p.unit}
                         </div>
                       )}
@@ -1156,7 +1283,7 @@ export function NewBillPage() {
           </div>
         ) : (
           <>
-            {/* Mobile & Tablet Cart Cards (Zero Horizontal Overflow) */}
+            {/* Mobile & Tablet Cart Cards (Zero Horizontal Overflow — Every Field Editable) */}
             <div className="space-y-3 lg:hidden">
               {items.map((it, idx) => {
                 const calc = summary.lineCalcs[idx];
@@ -1164,38 +1291,62 @@ export function NewBillPage() {
                   !allowNegativeStockOverride &&
                   it.availableStock !== null &&
                   it.quantity > it.availableStock;
+                const isTi = Boolean(
+                  it.material?.toLowerCase().includes('titan') ||
+                    /^T\d/i.test(it.partNumber || '')
+                );
+                const rateVal = rateDraftByKey[it.key] ?? String(it.rate);
+                const discVal = discDraftByKey[it.key] ?? String(it.discountPercent);
                 return (
                   <div
                     key={it.key}
-                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3"
+                    className={`rounded-xl border border-slate-200 border-l-4 ${
+                      isTi ? 'border-l-purple-600' : 'border-l-sky-600'
+                    } bg-slate-50/60 p-3.5 space-y-3`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex items-center gap-1.5">
                           <span className="text-[11px] font-bold text-slate-400">#{idx + 1}</span>
-                          <input
-                            required
-                            value={it.productName}
-                            onChange={(e) => updateItem(it.key, { productName: e.target.value })}
-                            placeholder="Item description"
-                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-navy-900"
-                          />
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] text-slate-500">
-                          {it.partNumber && (
-                            <span className="font-mono">Part: {it.partNumber}</span>
+                          {it.material && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                isTi
+                                  ? 'bg-purple-100 text-purple-800'
+                                  : 'bg-sky-100 text-sky-800'
+                              }`}
+                            >
+                              {it.material}
+                            </span>
                           )}
-                          <span>HSN: {it.hsnSacCode}</span>
                           {it.availableStock !== null && (
                             <span
-                              className={
+                              className={`text-[11px] ${
                                 stockExceeded ? 'font-bold text-red-600' : 'text-emerald-700'
-                              }
+                              }`}
                             >
                               Avail: {it.availableStock} {it.unit}
                             </span>
                           )}
                         </div>
+                        <input
+                          required
+                          value={it.productName}
+                          onChange={(e) => updateItem(it.key, { productName: e.target.value })}
+                          placeholder="Item description"
+                          className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-navy-900"
+                        />
+                        <input
+                          value={it.productSize}
+                          onChange={(e) =>
+                            updateItem(it.key, {
+                              productSize: e.target.value,
+                              description: e.target.value,
+                            })
+                          }
+                          placeholder="Size / Spec note (optional)"
+                          className="w-full rounded border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600"
+                        />
                       </div>
                       <button
                         type="button"
@@ -1205,6 +1356,48 @@ export function NewBillPage() {
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
+                    </div>
+
+                    {/* Editable Part No., HSN/SAC & Unit */}
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
+                          Code / Part No.
+                        </label>
+                        <input
+                          value={it.partNumber}
+                          onChange={(e) => updateItem(it.key, { partNumber: e.target.value })}
+                          placeholder="Code No."
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
+                          HSN/SAC *
+                        </label>
+                        <input
+                          required
+                          value={it.hsnSacCode}
+                          onChange={(e) => updateItem(it.key, { hsnSacCode: e.target.value })}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
+                          Unit
+                        </label>
+                        <select
+                          value={it.unit}
+                          onChange={(e) => updateItem(it.key, { unit: e.target.value })}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        >
+                          {units.map((u) => (
+                            <option key={u} value={u}>
+                              {u}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
 
                     {/* Quantity Stepper + Batch */}
@@ -1276,18 +1469,30 @@ export function NewBillPage() {
                           Batch
                         </label>
                         {it.batches.length > 0 ? (
-                          <select
-                            value={it.batchId || ''}
-                            onChange={(e) => handleBatchChange(it.key, e.target.value)}
-                            className="h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-mono"
-                          >
-                            <option value="">No Batch</option>
-                            {it.batches.map((b) => (
-                              <option key={b.id} value={b.id}>
-                                {b.batchNumber} ({b.currentQuantity})
-                              </option>
-                            ))}
-                          </select>
+                          <div className="space-y-1">
+                            <select
+                              value={it.batchId || ''}
+                              onChange={(e) => handleBatchChange(it.key, e.target.value)}
+                              className="h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs font-mono"
+                            >
+                              <option value="">Custom / Manual Batch</option>
+                              {it.batches.map((b) => (
+                                <option key={b.id} value={b.id}>
+                                  {b.batchNumber} ({b.currentQuantity})
+                                </option>
+                              ))}
+                            </select>
+                            {!it.batchId && (
+                              <input
+                                value={it.batchNumber}
+                                onChange={(e) =>
+                                  updateItem(it.key, { batchNumber: e.target.value })
+                                }
+                                placeholder="Enter Batch #"
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 font-mono text-xs"
+                              />
+                            )}
+                          </div>
                         ) : (
                           <input
                             value={it.batchNumber}
@@ -1306,27 +1511,46 @@ export function NewBillPage() {
                           Rate (₹)
                         </label>
                         <input
-                          type="number"
-                          step="0.01"
-                          min={0}
-                          value={it.rate}
-                          onChange={(e) => updateItem(it.key, { rate: Number(e.target.value) })}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
+                          type="text"
+                          inputMode="decimal"
+                          value={rateVal}
+                          onChange={(e) => handleRateInput(it.key, e.target.value)}
+                          onBlur={() => handleRateBlur(it.key)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm font-semibold"
                         />
+                        {((it.mrpPrice ?? 0) > 0 || (it.purchasePrice ?? 0) > 0) && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {(it.mrpPrice ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => applyQuickRate(it.key, it.mrpPrice!)}
+                                className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-300"
+                              >
+                                MRP ₹{it.mrpPrice}
+                              </button>
+                            )}
+                            {(it.purchasePrice ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => applyQuickRate(it.key, it.purchasePrice!)}
+                                className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-200"
+                              >
+                                SD ₹{it.purchasePrice}
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <div>
                         <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
                           Disc %
                         </label>
                         <input
-                          type="number"
-                          step="0.5"
-                          min={0}
-                          max={100}
-                          value={it.discountPercent}
-                          onChange={(e) =>
-                            updateItem(it.key, { discountPercent: Number(e.target.value) })
-                          }
+                          type="text"
+                          inputMode="decimal"
+                          value={discVal}
+                          onChange={(e) => handleDiscInput(it.key, e.target.value)}
+                          onBlur={() => handleDiscBlur(it.key)}
                           className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm"
                         />
                       </div>
@@ -1362,18 +1586,19 @@ export function NewBillPage() {
               })}
             </div>
 
-            {/* Desktop Cart Table */}
+            {/* Desktop Cart Table — Every Field Editable */}
             <div className="hidden lg:block overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 font-semibold uppercase text-slate-600">
                   <tr>
                     <th className="px-2 py-2.5 w-8">#</th>
-                    <th className="px-2 py-2.5 min-w-[220px]">Description of Goods</th>
-                    <th className="px-2 py-2.5 w-24">Part No.</th>
+                    <th className="px-2 py-2.5 min-w-[210px]">Description &amp; Size</th>
+                    <th className="px-2 py-2.5 w-28">Code No.</th>
                     <th className="px-2 py-2.5 w-32">Batch</th>
                     <th className="px-2 py-2.5 w-24">HSN/SAC</th>
+                    <th className="px-2 py-2.5 w-20">Unit</th>
                     <th className="px-2 py-2.5 w-36 min-w-[144px] text-center">Qty</th>
-                    <th className="px-2 py-2.5 w-24">Rate (₹)</th>
+                    <th className="px-2 py-2.5 w-28">Rate (₹)</th>
                     <th className="px-2 py-2.5 w-16">Disc %</th>
                     <th className="px-2 py-2.5 w-20">GST %</th>
                     <th className="px-2 py-2.5 text-right w-28">Line Total</th>
@@ -1383,20 +1608,42 @@ export function NewBillPage() {
                 <tbody className="divide-y divide-slate-100">
                   {items.map((it, idx) => {
                     const calc = summary.lineCalcs[idx];
+                    const isTi = Boolean(
+                      it.material?.toLowerCase().includes('titan') ||
+                        /^T\d/i.test(it.partNumber || '')
+                    );
+                    const rateVal = rateDraftByKey[it.key] ?? String(it.rate);
+                    const discVal = discDraftByKey[it.key] ?? String(it.discountPercent);
                     return (
-                      <tr key={it.key} className="align-top hover:bg-slate-50/50">
+                      <tr
+                        key={it.key}
+                        className={`align-top hover:bg-slate-50/50 border-l-4 ${
+                          isTi ? 'border-l-purple-600' : 'border-l-sky-600'
+                        }`}
+                      >
                         <td className="px-2 py-2.5 font-medium text-slate-500">{idx + 1}</td>
-                        <td className="px-2 py-2">
+                        <td className="px-2 py-2 space-y-1">
                           <input
                             required
                             value={it.productName}
                             onChange={(e) => updateItem(it.key, { productName: e.target.value })}
-                            placeholder="Item name / size"
+                            placeholder="Item name"
                             className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-medium"
+                          />
+                          <input
+                            value={it.productSize}
+                            onChange={(e) =>
+                              updateItem(it.key, {
+                                productSize: e.target.value,
+                                description: e.target.value,
+                              })
+                            }
+                            placeholder="Size / Spec (optional)"
+                            className="w-full rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600"
                           />
                           {it.availableStock !== null && (
                             <span
-                              className={`mt-0.5 block text-[10px] ${
+                              className={`block text-[10px] ${
                                 it.availableStock < it.quantity
                                   ? 'text-red-600 font-semibold'
                                   : 'text-emerald-700'
@@ -1406,27 +1653,50 @@ export function NewBillPage() {
                             </span>
                           )}
                         </td>
-                        <td className="px-2 py-2">
+                        <td className="px-2 py-2 space-y-1">
                           <input
                             value={it.partNumber}
                             onChange={(e) => updateItem(it.key, { partNumber: e.target.value })}
                             className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
                           />
-                        </td>
-                        <td className="px-2 py-2">
-                          {it.batches.length > 0 ? (
-                            <select
-                              value={it.batchId || ''}
-                              onChange={(e) => handleBatchChange(it.key, e.target.value)}
-                              className="w-full rounded border border-slate-300 bg-white px-1.5 py-1.5 text-xs font-mono"
+                          {it.material && (
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                isTi
+                                  ? 'bg-purple-100 text-purple-800'
+                                  : 'bg-sky-100 text-sky-800'
+                              }`}
                             >
-                              <option value="">No Batch</option>
-                              {it.batches.map((b) => (
-                                <option key={b.id} value={b.id}>
-                                  {b.batchNumber} ({b.currentQuantity})
-                                </option>
-                              ))}
-                            </select>
+                              {it.material}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-2 space-y-1">
+                          {it.batches.length > 0 ? (
+                            <>
+                              <select
+                                value={it.batchId || ''}
+                                onChange={(e) => handleBatchChange(it.key, e.target.value)}
+                                className="w-full rounded border border-slate-300 bg-white px-1.5 py-1.5 text-xs font-mono"
+                              >
+                                <option value="">Custom Batch</option>
+                                {it.batches.map((b) => (
+                                  <option key={b.id} value={b.id}>
+                                    {b.batchNumber} ({b.currentQuantity})
+                                  </option>
+                                ))}
+                              </select>
+                              {!it.batchId && (
+                                <input
+                                  value={it.batchNumber}
+                                  onChange={(e) =>
+                                    updateItem(it.key, { batchNumber: e.target.value })
+                                  }
+                                  placeholder="Batch #"
+                                  className="w-full rounded border border-slate-300 px-2 py-1 font-mono text-[11px]"
+                                />
+                              )}
+                            </>
                           ) : (
                             <input
                               value={it.batchNumber}
@@ -1443,6 +1713,19 @@ export function NewBillPage() {
                             onChange={(e) => updateItem(it.key, { hsnSacCode: e.target.value })}
                             className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
                           />
+                        </td>
+                        <td className="px-2 py-2">
+                          <select
+                            value={it.unit}
+                            onChange={(e) => updateItem(it.key, { unit: e.target.value })}
+                            className="w-full rounded border border-slate-300 bg-white px-1.5 py-1.5 text-xs"
+                          >
+                            {units.map((u) => (
+                              <option key={u} value={u}>
+                                {u}
+                              </option>
+                            ))}
+                          </select>
                         </td>
                         <td className="px-2 py-2">
                           {(() => {
@@ -1506,27 +1789,48 @@ export function NewBillPage() {
                             );
                           })()}
                         </td>
-                        <td className="px-2 py-2">
+                        <td className="px-2 py-2 space-y-1">
                           <input
-                            type="number"
-                            step="0.01"
-                            min={0}
+                            type="text"
+                            inputMode="decimal"
                             required
-                            value={it.rate}
-                            onChange={(e) => updateItem(it.key, { rate: Number(e.target.value) })}
-                            className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
+                            value={rateVal}
+                            onChange={(e) => handleRateInput(it.key, e.target.value)}
+                            onBlur={() => handleRateBlur(it.key)}
+                            className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold"
                           />
+                          {((it.mrpPrice ?? 0) > 0 || (it.purchasePrice ?? 0) > 0) && (
+                            <div className="flex flex-wrap gap-1">
+                              {(it.mrpPrice ?? 0) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => applyQuickRate(it.key, it.mrpPrice!)}
+                                  className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-200"
+                                  title="Use MRP selling price"
+                                >
+                                  MRP
+                                </button>
+                              )}
+                              {(it.purchasePrice ?? 0) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => applyQuickRate(it.key, it.purchasePrice!)}
+                                  className="rounded bg-emerald-50 px-1 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                                  title={`Use SD cost ₹${it.purchasePrice}`}
+                                >
+                                  SD ₹{it.purchasePrice}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="px-2 py-2">
                           <input
-                            type="number"
-                            step="0.5"
-                            min={0}
-                            max={100}
-                            value={it.discountPercent}
-                            onChange={(e) =>
-                              updateItem(it.key, { discountPercent: Number(e.target.value) })
-                            }
+                            type="text"
+                            inputMode="decimal"
+                            value={discVal}
+                            onChange={(e) => handleDiscInput(it.key, e.target.value)}
+                            onBlur={() => handleDiscBlur(it.key)}
                             className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
                           />
                         </td>

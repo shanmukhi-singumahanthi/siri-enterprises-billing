@@ -554,12 +554,45 @@ export function ProductsPage() {
       {/* Filters & Table */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
         <div className="grid gap-3 border-b border-slate-200 p-4 md:grid-cols-12">
+          {/* Quick Material Filter Pills: SS 316L vs Titanium */}
+          <div className="md:col-span-12 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mr-1">
+              Material View:
+            </span>
+            {[
+              { value: '', label: 'All Products (SS 316L + Titanium)' },
+              { value: 'SS 316L', label: 'SS 316L Only' },
+              { value: 'Titanium', label: 'Titanium Only' },
+            ].map((tab) => {
+              const active = material === tab.value;
+              const activeStyle =
+                tab.value === 'Titanium'
+                  ? 'border-purple-600 bg-purple-600 text-white'
+                  : tab.value === 'SS 316L'
+                    ? 'border-sky-700 bg-sky-700 text-white'
+                    : 'border-navy-900 bg-navy-900 text-white';
+              return (
+                <button
+                  key={tab.label}
+                  type="button"
+                  onClick={() => setMaterial(tab.value)}
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                    active
+                      ? activeStyle
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
           <div className="relative md:col-span-5">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by product name, part number, batch no., or HSN..."
+              placeholder="Search SS 316L Code (e.g. 251.80), Titanium Code (T251.80), name, or HSN..."
               className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-navy-700"
             />
           </div>
@@ -641,18 +674,28 @@ export function ProductsPage() {
             products.map((p) => {
               const isOut = p.currentStock <= 0;
               const isLow = !isOut && p.currentStock <= p.minimumStockLevel;
+              const isTitanium = Boolean(p.material?.toLowerCase().includes('titan'));
               return (
-                <div key={p.id} className={`p-4 space-y-2.5 ${!p.isActive ? 'bg-slate-50/80 opacity-75' : ''}`}>
+                <div
+                  key={p.id}
+                  className={`p-4 space-y-2.5 border-l-4 ${
+                    isTitanium ? 'border-l-purple-600' : 'border-l-sky-600'
+                  } ${!p.isActive ? 'bg-slate-50/80 opacity-75' : ''}`}
+                >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="font-semibold text-navy-900 leading-snug">{p.name}</div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                        <span className="font-mono font-semibold text-slate-700">{p.partNumber}</span>
-                        {p.material && (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold">
-                            {p.material}
-                          </span>
-                        )}
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                            isTitanium
+                              ? 'bg-purple-100 text-purple-800'
+                              : 'bg-sky-100 text-sky-800'
+                          }`}
+                        >
+                          {isTitanium ? 'Titanium Code' : 'SS 316L Code'}
+                        </span>
+                        <span className="font-mono font-bold text-slate-900">{p.partNumber}</span>
                         {!p.isActive && (
                           <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
                             INACTIVE
@@ -674,9 +717,14 @@ export function ProductsPage() {
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
                     <span>HSN: {p.hsnSacCode} • GST {Number(p.gstRate)}%</span>
-                    <span className="font-bold text-slate-900">
-                      {formatINR(p.sellingPrice)} <span className="font-normal text-slate-400">(Cost {formatINR(p.purchasePrice)})</span>
-                    </span>
+                    <div className="text-right">
+                      <div className="font-bold text-slate-900">
+                        MRP: {formatINR(p.sellingPrice)}
+                      </div>
+                      <div className="text-[11px] font-medium text-emerald-700">
+                        SD Purchase: {formatINR(p.purchasePrice)}
+                      </div>
+                    </div>
                   </div>
                   <div className="grid grid-cols-4 gap-1.5 pt-1">
                     <button
@@ -719,9 +767,9 @@ export function ProductsPage() {
             <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
               <tr>
                 <th className="px-4 py-3">Product &amp; Specs</th>
-                <th className="px-4 py-3">Part No. / Material</th>
+                <th className="px-4 py-3">Code No. &amp; Material</th>
                 <th className="px-4 py-3">Category / HSN</th>
-                <th className="px-4 py-3 text-right">Purchase / Selling</th>
+                <th className="px-4 py-3 text-right">MRP / SD Purchase</th>
                 <th className="px-4 py-3 text-right">GST</th>
                 <th className="px-4 py-3 text-right">Stock</th>
                 <th className="px-4 py-3 text-right">Actions</th>
@@ -749,8 +797,14 @@ export function ProductsPage() {
                 products.map((p) => {
                   const isOut = p.currentStock <= 0;
                   const isLow = !isOut && p.currentStock <= p.minimumStockLevel;
+                  const isTitanium = Boolean(p.material?.toLowerCase().includes('titan'));
                   return (
-                    <tr key={p.id} className="hover:bg-slate-50/70">
+                    <tr
+                      key={p.id}
+                      className={`hover:bg-slate-50/70 border-l-4 ${
+                        isTitanium ? 'border-l-purple-600' : 'border-l-sky-600'
+                      }`}
+                    >
                       <td className="px-4 py-3">
                         <div className="font-semibold text-navy-900">{p.name}</div>
                         <div className="mt-0.5 flex flex-wrap gap-2 text-[11px] text-slate-500">
@@ -761,18 +815,16 @@ export function ProductsPage() {
                         </div>
                       </td>
                       <td className="px-4 py-3 text-xs">
-                        <div className="font-mono font-semibold text-slate-800">{p.partNumber}</div>
-                        {p.material && (
-                          <span
-                            className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                              p.material.toLowerCase().includes('titan')
-                                ? 'bg-indigo-50 text-indigo-700'
-                                : 'bg-slate-100 text-slate-700'
-                            }`}
-                          >
-                            {p.material}
-                          </span>
-                        )}
+                        <div className="font-mono font-bold text-slate-900">{p.partNumber}</div>
+                        <span
+                          className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                            isTitanium
+                              ? 'bg-purple-100 text-purple-800'
+                              : 'bg-sky-100 text-sky-800'
+                          }`}
+                        >
+                          {p.material || (isTitanium ? 'Titanium' : 'SS 316L')}
+                        </span>
                       </td>
                       <td className="px-4 py-3 text-xs">
                         <div className="font-medium text-slate-800">{p.categoryName || '—'}</div>
@@ -780,9 +832,11 @@ export function ProductsPage() {
                       </td>
                       <td className="px-4 py-3 text-right text-xs">
                         <div className="font-semibold text-slate-900">
-                          {formatINR(p.sellingPrice)}
+                          MRP: {formatINR(p.sellingPrice)}
                         </div>
-                        <div className="text-slate-500">Cost: {formatINR(p.purchasePrice)}</div>
+                        <div className="font-medium text-emerald-700">
+                          SD Cost: {formatINR(p.purchasePrice)}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right text-xs font-medium text-slate-700">
                         {Number(p.gstRate)}%
