@@ -120,9 +120,10 @@ productsRouter.get(
     }
 
     if (search) {
-      // Distinguish exact SS 316L / Titanium part-code lookups (e.g. "251.80" vs "T251.80")
-      // so searching an SS 316L code never pulls in the Titanium "T..." row (and vice versa).
-      const isPartCodeQuery = /^(?:T)?\d{2,4}[A-Za-z]?\.\d*[A-Za-z0-9-]*$/i.test(search);
+      // Distinguish SS 316L vs Titanium code lookups even while typing partial numbers
+      // (e.g. "251", "251.80", "075", "168B" -> SS 316L only; "T251", "T001.04" -> Titanium only).
+      // Excludes 1-digit diameters like "3.5" or "2.7" and 8-digit HSN codes like "90211000".
+      const isPartCodeQuery = /^(?:T\d{1,5}|\d{2,4})[A-Za-z]?(?:\.\d*[A-Za-z0-9-]*)?$/i.test(search);
       const searchPattern = `%${search}%`;
       if (isPartCodeQuery) {
         const prefixPattern = `${search}%`;

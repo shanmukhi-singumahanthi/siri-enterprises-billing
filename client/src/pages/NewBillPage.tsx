@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   Plus,
@@ -18,6 +18,10 @@ import {
 } from 'lucide-react';
 import { api, apiRequest } from '@/lib/api';
 import { formatINR } from '@/lib/format';
+import {
+  ProductSuggestionList,
+  type ProductSuggestionItem,
+} from '@/components/ProductSuggestionList';
 import {
   addProductToCart,
   calculateCartSummary,
@@ -65,9 +69,21 @@ export function NewBillPage() {
   const [onlyInStockCatalog, setOnlyInStockCatalog] = useState(false);
   const [productResults, setProductResults] = useState<CartProductOption[]>([]);
   const [searchingProducts, setSearchingProducts] = useState(false);
+  const [showCatalogSuggestions, setShowCatalogSuggestions] = useState(false);
+  const [catalogSuggestionIdx, setCatalogSuggestionIdx] = useState(0);
   const [selectedBatchByProduct, setSelectedBatchByProduct] = useState<Record<string, string>>({});
   const [justAddedKey, setJustAddedKey] = useState<string | null>(null);
   const [cartToast, setCartToast] = useState<string | null>(null);
+
+  // Inline Cart Line Autocomplete (when typing code number or product name right inside a cart row)
+  const [activeLineSuggest, setActiveLineSuggest] = useState<{
+    key: string;
+    field: 'code' | 'name';
+    query: string;
+  } | null>(null);
+  const [lineSuggestions, setLineSuggestions] = useState<ProductSuggestionItem[]>([]);
+  const [loadingLineSuggestions, setLoadingLineSuggestions] = useState(false);
+  const [lineSuggestionIdx, setLineSuggestionIdx] = useState(0);
 
   // Invoice Header fields
   const [customerId, setCustomerId] = useState<string>('');
@@ -203,10 +219,11 @@ export function NewBillPage() {
       setSearchingProducts(true);
       try {
         const trimmed = productQuery.trim();
+        const looksLikeCode = /^(?:T\d{1,5}|\d{2,4})[A-Za-z]?(?:\.\d*[A-Za-z0-9-]*)?$/i.test(trimmed);
         const params = new URLSearchParams({
           limit: '24',
           compact: 'true',
-          sortBy: trimmed ? 'name' : 'currentStock',
+          sortBy: looksLikeCode ? 'partNumber' : trimmed ? 'name' : 'currentStock',
           sortDir: trimmed ? 'asc' : 'desc',
         });
         if (trimmed) params.set('search', trimmed);
@@ -217,14 +234,53 @@ export function NewBillPage() {
           `/api/products?${params.toString()}`
         );
         setProductResults(res.products);
+        setCatalogSuggestionIdx(0);
       } catch {
         setProductResults([]);
       } finally {
         setSearchingProducts(false);
       }
-    }, 220);
+    }, 170);
     return () => clearTimeout(t);
   }, [productQuery, productMaterialFilter, onlyInStockCatalog]);
+
+  // Live inline autocomplete when typing a code number or product name inside any cart row
+  useEffect(() => {
+    const trimmed = activeLineSuggest?.query.trim() || '';
+    if (!activeLineSuggest || trimmed.length < 2) {
+      setLineSuggestions([]);
+      setLoadingLineSuggestions(false);
+      return;
+    }
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      setLoadingLineSuggestions(true);
+      try {
+        const params = new URLSearchParams({
+          search: trimmed,
+          compact: 'true',
+          limit: '10',
+          sortBy: activeLineSuggest.field === 'code' ? 'partNumber' : 'name',
+          sortDir: 'asc',
+        });
+        const res = await apiRequest<{ products: ProductSuggestionItem[] }>(
+          `/api/products?${params.toString()}`
+        );
+        if (!cancelled) {
+          setLineSuggestions(res.products);
+          setLineSuggestionIdx(0);
+        }
+      } catch {
+        if (!cancelled) setLineSuggestions([]);
+      } finally {
+        if (!cancelled) setLoadingLineSuggestions(false);
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [activeLineSuggest]);
 
   function handleSelectCustomer(selectedId: string) {
     setCustomerId(selectedId);
@@ -443,7 +499,87 @@ export function NewBillPage() {
     clearItemQtyFeedback(key);
     handleRateBlur(key);
     handleDiscBlur(key);
+    if (activeLineSuggest?.key === key) setActiveLineSuggest(null);
     setItems((prev) => removeCartItem(prev, key));
+  }
+
+  function applySuggestionToCartLine(key: string, product: ProductSuggestionItem) {
+    const selectedBatch = resolveSelectedBatch(product, null);
+    const availableStock = getEffectiveStock(product, selectedBatch);
+    const displayName = product.material ? `${product.name} (${product.material})` : product.name;
+    const unitRate =
+      selectedBatch && Number(selectedBatch.sellingPrice) > 0
+        ? Number(selectedBatch.sellingPrice)
+        : Number(product.sellingPrice || 0);
+
+    setRateDraftByKey((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    clearItemQtyFeedback(key);
+
+    updateItem(key, {
+      productId: product.id,
+      batchId: selectedBatch?.id ?? null,
+      productName: displayName,
+      description: product.productSize || '',
+      hsnSacCode: product.hsnSacCode,
+      partNumber: product.partNumber,
+      productSize: product.productSize || '',
+      material: product.material || undefined,
+      batchNumber: selectedBatch?.batchNumber || '',
+      unit: product.unit,
+      rate: unitRate,
+      purchasePrice: Number(product.purchasePrice || 0),
+      mrpPrice: Number(product.sellingPrice || 0),
+      gstRate: Number(product.gstRate || 5),
+      availableStock,
+      batches: product.batches || [],
+    });
+
+    setActiveLineSuggest(null);
+    setLineSuggestions([]);
+    showToastMessage(`Selected ${product.partNumber} — ${displayName}`);
+  }
+
+  function handleCatalogSearchKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    const visible = productResults.slice(0, 10);
+    if (!showCatalogSuggestions || visible.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setCatalogSuggestionIdx((prev) => (prev + 1) % visible.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setCatalogSuggestionIdx((prev) => (prev - 1 + visible.length) % visible.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const chosen = visible[catalogSuggestionIdx];
+      if (chosen) {
+        handleAddToCart(chosen);
+        setShowCatalogSuggestions(false);
+      }
+    } else if (e.key === 'Escape') {
+      setShowCatalogSuggestions(false);
+    }
+  }
+
+  function handleLineSuggestKeyDown(key: string, e: KeyboardEvent<HTMLInputElement>) {
+    if (!activeLineSuggest || activeLineSuggest.key !== key || lineSuggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setLineSuggestionIdx((prev) => (prev + 1) % lineSuggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setLineSuggestionIdx((prev) => (prev - 1 + lineSuggestions.length) % lineSuggestions.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const chosen = lineSuggestions[lineSuggestionIdx];
+      if (chosen) applySuggestionToCartLine(key, chosen);
+    } else if (e.key === 'Escape') {
+      setActiveLineSuggest(null);
+    }
   }
 
   const isIntraState =
@@ -1024,19 +1160,47 @@ export function NewBillPage() {
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
             value={productQuery}
-            onChange={(e) => setProductQuery(e.target.value)}
-            placeholder="Search SS 316L Code (e.g. 251.80), Titanium Code (e.g. T251.80), product name, or batch..."
+            onFocus={() => setShowCatalogSuggestions(true)}
+            onBlur={() => window.setTimeout(() => setShowCatalogSuggestions(false), 150)}
+            onChange={(e) => {
+              setProductQuery(e.target.value);
+              setShowCatalogSuggestions(true);
+            }}
+            onKeyDown={handleCatalogSearchKeyDown}
+            placeholder="Type code (e.g. 251, 075, T251) or product name for instant add-to-cart suggestions..."
             className="w-full rounded-lg border border-navy-200 bg-navy-50/35 py-2.5 pl-10 pr-10 text-sm outline-none focus:border-navy-700 focus:bg-white"
           />
           {productQuery && (
             <button
               type="button"
-              onClick={() => setProductQuery('')}
+              onClick={() => {
+                setProductQuery('');
+                setShowCatalogSuggestions(false);
+              }}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
               aria-label="Clear product search"
             >
               <X className="h-4 w-4" />
             </button>
+          )}
+          {showCatalogSuggestions && productQuery.trim().length >= 2 && (
+            <ProductSuggestionList
+              suggestions={productResults.slice(0, 10)}
+              loading={searchingProducts}
+              query={productQuery}
+              activeIndex={catalogSuggestionIdx}
+              mode="add-to-cart"
+              allowZeroStock={allowNegativeStockOverride}
+              onEnableZeroStock={() => {
+                setAllowNegativeStockOverride(true);
+                showToastMessage('0-stock billing enabled — click any suggestion to add to cart.');
+              }}
+              onHighlight={setCatalogSuggestionIdx}
+              onSelect={(p) => {
+                handleAddToCart(p);
+                setShowCatalogSuggestions(false);
+              }}
+            />
           )}
         </div>
 
@@ -1329,13 +1493,50 @@ export function NewBillPage() {
                             </span>
                           )}
                         </div>
-                        <input
-                          required
-                          value={it.productName}
-                          onChange={(e) => updateItem(it.key, { productName: e.target.value })}
-                          placeholder="Item description"
-                          className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-navy-900"
-                        />
+                        <div className="relative">
+                          <input
+                            required
+                            value={it.productName}
+                            onFocus={() =>
+                              setActiveLineSuggest({
+                                key: it.key,
+                                field: 'name',
+                                query: it.productName,
+                              })
+                            }
+                            onBlur={() =>
+                              window.setTimeout(
+                                () =>
+                                  setActiveLineSuggest((curr) =>
+                                    curr?.key === it.key && curr.field === 'name' ? null : curr
+                                  ),
+                                150
+                              )
+                            }
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              updateItem(it.key, { productName: val });
+                              setActiveLineSuggest({ key: it.key, field: 'name', query: val });
+                            }}
+                            onKeyDown={(e) => handleLineSuggestKeyDown(it.key, e)}
+                            placeholder="Type product name or code..."
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-navy-900"
+                          />
+                          {activeLineSuggest?.key === it.key &&
+                            activeLineSuggest.field === 'name' &&
+                            activeLineSuggest.query.trim().length >= 2 && (
+                              <ProductSuggestionList
+                                suggestions={lineSuggestions}
+                                loading={loadingLineSuggestions}
+                                query={activeLineSuggest.query}
+                                activeIndex={lineSuggestionIdx}
+                                mode="select"
+                                compact
+                                onHighlight={setLineSuggestionIdx}
+                                onSelect={(p) => applySuggestionToCartLine(it.key, p)}
+                              />
+                            )}
+                        </div>
                         <input
                           value={it.productSize}
                           onChange={(e) =>
@@ -1360,16 +1561,51 @@ export function NewBillPage() {
 
                     {/* Editable Part No., HSN/SAC & Unit */}
                     <div className="grid grid-cols-3 gap-2">
-                      <div>
+                      <div className="relative">
                         <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
                           Code / Part No.
                         </label>
                         <input
                           value={it.partNumber}
-                          onChange={(e) => updateItem(it.key, { partNumber: e.target.value })}
-                          placeholder="Code No."
+                          onFocus={() =>
+                            setActiveLineSuggest({
+                              key: it.key,
+                              field: 'code',
+                              query: it.partNumber,
+                            })
+                          }
+                          onBlur={() =>
+                            window.setTimeout(
+                              () =>
+                                setActiveLineSuggest((curr) =>
+                                  curr?.key === it.key && curr.field === 'code' ? null : curr
+                                ),
+                              150
+                            )
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            updateItem(it.key, { partNumber: val });
+                            setActiveLineSuggest({ key: it.key, field: 'code', query: val });
+                          }}
+                          onKeyDown={(e) => handleLineSuggestKeyDown(it.key, e)}
+                          placeholder="251 / T251"
                           className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-mono text-xs"
                         />
+                        {activeLineSuggest?.key === it.key &&
+                          activeLineSuggest.field === 'code' &&
+                          activeLineSuggest.query.trim().length >= 2 && (
+                            <ProductSuggestionList
+                              suggestions={lineSuggestions}
+                              loading={loadingLineSuggestions}
+                              query={activeLineSuggest.query}
+                              activeIndex={lineSuggestionIdx}
+                              mode="select"
+                              compact
+                              onHighlight={setLineSuggestionIdx}
+                              onSelect={(p) => applySuggestionToCartLine(it.key, p)}
+                            />
+                          )}
                       </div>
                       <div>
                         <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
@@ -1586,8 +1822,12 @@ export function NewBillPage() {
               })}
             </div>
 
-            {/* Desktop Cart Table — Every Field Editable */}
-            <div className="hidden lg:block overflow-x-auto">
+            {/* Desktop Cart Table — Every Field Editable + Inline Code/Name Suggestions */}
+            <div
+              className={`hidden lg:block ${
+                activeLineSuggest ? 'overflow-visible pb-64' : 'overflow-x-auto'
+              }`}
+            >
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 font-semibold uppercase text-slate-600">
                   <tr>
@@ -1623,13 +1863,50 @@ export function NewBillPage() {
                       >
                         <td className="px-2 py-2.5 font-medium text-slate-500">{idx + 1}</td>
                         <td className="px-2 py-2 space-y-1">
-                          <input
-                            required
-                            value={it.productName}
-                            onChange={(e) => updateItem(it.key, { productName: e.target.value })}
-                            placeholder="Item name"
-                            className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-medium"
-                          />
+                          <div className="relative">
+                            <input
+                              required
+                              value={it.productName}
+                              onFocus={() =>
+                                setActiveLineSuggest({
+                                  key: it.key,
+                                  field: 'name',
+                                  query: it.productName,
+                                })
+                              }
+                              onBlur={() =>
+                                window.setTimeout(
+                                  () =>
+                                    setActiveLineSuggest((curr) =>
+                                      curr?.key === it.key && curr.field === 'name' ? null : curr
+                                    ),
+                                  150
+                                )
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                updateItem(it.key, { productName: val });
+                                setActiveLineSuggest({ key: it.key, field: 'name', query: val });
+                              }}
+                              onKeyDown={(e) => handleLineSuggestKeyDown(it.key, e)}
+                              placeholder="Type name or code..."
+                              className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-medium"
+                            />
+                            {activeLineSuggest?.key === it.key &&
+                              activeLineSuggest.field === 'name' &&
+                              activeLineSuggest.query.trim().length >= 2 && (
+                                <ProductSuggestionList
+                                  suggestions={lineSuggestions}
+                                  loading={loadingLineSuggestions}
+                                  query={activeLineSuggest.query}
+                                  activeIndex={lineSuggestionIdx}
+                                  mode="select"
+                                  compact
+                                  onHighlight={setLineSuggestionIdx}
+                                  onSelect={(p) => applySuggestionToCartLine(it.key, p)}
+                                />
+                              )}
+                          </div>
                           <input
                             value={it.productSize}
                             onChange={(e) =>
@@ -1654,11 +1931,49 @@ export function NewBillPage() {
                           )}
                         </td>
                         <td className="px-2 py-2 space-y-1">
-                          <input
-                            value={it.partNumber}
-                            onChange={(e) => updateItem(it.key, { partNumber: e.target.value })}
-                            className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
-                          />
+                          <div className="relative">
+                            <input
+                              value={it.partNumber}
+                              onFocus={() =>
+                                setActiveLineSuggest({
+                                  key: it.key,
+                                  field: 'code',
+                                  query: it.partNumber,
+                                })
+                              }
+                              onBlur={() =>
+                                window.setTimeout(
+                                  () =>
+                                    setActiveLineSuggest((curr) =>
+                                      curr?.key === it.key && curr.field === 'code' ? null : curr
+                                    ),
+                                  150
+                                )
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                updateItem(it.key, { partNumber: val });
+                                setActiveLineSuggest({ key: it.key, field: 'code', query: val });
+                              }}
+                              onKeyDown={(e) => handleLineSuggestKeyDown(it.key, e)}
+                              placeholder="251 / T251"
+                              className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
+                            />
+                            {activeLineSuggest?.key === it.key &&
+                              activeLineSuggest.field === 'code' &&
+                              activeLineSuggest.query.trim().length >= 2 && (
+                                <ProductSuggestionList
+                                  suggestions={lineSuggestions}
+                                  loading={loadingLineSuggestions}
+                                  query={activeLineSuggest.query}
+                                  activeIndex={lineSuggestionIdx}
+                                  mode="select"
+                                  compact
+                                  onHighlight={setLineSuggestionIdx}
+                                  onSelect={(p) => applySuggestionToCartLine(it.key, p)}
+                                />
+                              )}
+                          </div>
                           {it.material && (
                             <span
                               className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${

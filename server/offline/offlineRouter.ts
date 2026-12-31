@@ -566,8 +566,9 @@ export function createOfflineApiRouter(): Router {
     }
 
     if (search) {
-      // Keep SS 316L code lookups (e.g. "251.80") completely separate from Titanium ("T251.80")
-      const isPartCodeQuery = /^(?:T)?\d{2,4}[A-Za-z]?\.\d*[A-Za-z0-9-]*$/i.test(search);
+      // Keep SS 316L code lookups ("251", "251.80", "075") strictly separate from Titanium ("T251", "T075")
+      // while leaving 1-digit diameters ("3.5", "2.7") and 8-digit HSN codes ("90211000") as full search.
+      const isPartCodeQuery = /^(?:T\d{1,5}|\d{2,4})[A-Za-z]?(?:\.\d*[A-Za-z0-9-]*)?$/i.test(search);
       const likePattern = `%${search}%`;
       if (isPartCodeQuery) {
         const prefixPattern = `${search}%`;
@@ -601,6 +602,18 @@ export function createOfflineApiRouter(): Router {
 
     const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
 
+    const sortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'name';
+    const sortDir = req.query.sortDir === 'desc' ? 'DESC' : 'ASC';
+    const offlineSortColMap: Record<string, string> = {
+      name: 'p.name',
+      partNumber: 'p.part_number',
+      sellingPrice: 'CAST(p.selling_price AS REAL)',
+      purchasePrice: 'CAST(p.purchase_price AS REAL)',
+      currentStock: 'p.current_stock',
+      createdAt: 'p.created_at',
+    };
+    const primarySortSql = offlineSortColMap[sortBy] || 'p.name';
+
     const rows = sqlite
       .prepare(
         `SELECT p.id, p.name, p.category_id AS categoryId, c.name AS categoryName,
@@ -615,7 +628,7 @@ export function createOfflineApiRouter(): Router {
          LEFT JOIN product_categories c ON p.category_id = c.id
          LEFT JOIN suppliers s ON p.default_supplier_id = s.id
          ${whereSql}
-         ORDER BY p.name ASC, p.part_number ASC
+         ORDER BY ${primarySortSql} ${sortDir}, p.part_number ASC
          LIMIT ? OFFSET ?`
       )
       .all(...params, limit, offset) as Array<Record<string, any>>;

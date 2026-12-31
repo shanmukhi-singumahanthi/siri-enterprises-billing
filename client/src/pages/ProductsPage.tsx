@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import {
   Plus,
   Search,
@@ -20,6 +20,10 @@ import {
 import { apiRequest, ApiError } from '@/lib/api';
 import { formatDateIN, formatINR } from '@/lib/format';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import {
+  ProductSuggestionList,
+  type ProductSuggestionItem,
+} from '@/components/ProductSuggestionList';
 
 interface ProductBatch {
   id: string;
@@ -103,6 +107,10 @@ export function ProductsPage() {
   const [pagination, setPagination] = useState({ page: 1, limit: 50, total: 0, totalPages: 1 });
 
   const [search, setSearch] = useState('');
+  const [searchSuggestions, setSearchSuggestions] = useState<ProductSuggestionItem[]>([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [suggestionIdx, setSuggestionIdx] = useState(0);
   const [categoryId, setCategoryId] = useState('');
   const [material, setMaterial] = useState('');
   const [stockStatus, setStockStatus] = useState('');
@@ -208,6 +216,69 @@ export function ProductsPage() {
     }, 250);
     return () => clearTimeout(t);
   }, [search, categoryId, material, stockStatus, sortOption, includeInactive]);
+
+  // Live code/name autocomplete suggestions when typing in Products search
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!showSuggestions || trimmed.length < 2) {
+      setSearchSuggestions([]);
+      setLoadingSuggestions(false);
+      return;
+    }
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      setLoadingSuggestions(true);
+      try {
+        const params = new URLSearchParams({
+          search: trimmed,
+          compact: 'true',
+          limit: '10',
+          sortBy: 'partNumber',
+          sortDir: 'asc',
+        });
+        if (material) params.set('material', material);
+        if (categoryId) params.set('categoryId', categoryId);
+        const res = await apiRequest<{ products: ProductSuggestionItem[] }>(
+          `/api/products?${params.toString()}`
+        );
+        if (!cancelled) {
+          setSearchSuggestions(res.products);
+          setSuggestionIdx(0);
+        }
+      } catch {
+        if (!cancelled) setSearchSuggestions([]);
+      } finally {
+        if (!cancelled) setLoadingSuggestions(false);
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [search, showSuggestions, material, categoryId]);
+
+  function handleSelectSearchSuggestion(item: ProductSuggestionItem) {
+    setSearch(item.partNumber);
+    setShowSuggestions(false);
+    setSearchSuggestions([]);
+  }
+
+  function handleSearchKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (!showSuggestions || searchSuggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSuggestionIdx((prev) => (prev + 1) % searchSuggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSuggestionIdx((prev) => (prev - 1 + searchSuggestions.length) % searchSuggestions.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const chosen = searchSuggestions[suggestionIdx];
+      if (chosen) handleSelectSearchSuggestion(chosen);
+    } else if (e.key === 'Escape') {
+      setShowSuggestions(false);
+    }
+  }
 
   function openAdd() {
     setEditingId(null);
@@ -591,10 +662,40 @@ export function ProductsPage() {
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search SS 316L Code (e.g. 251.80), Titanium Code (T251.80), name, or HSN..."
-              className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-navy-700"
+              onFocus={() => setShowSuggestions(true)}
+              onBlur={() => window.setTimeout(() => setShowSuggestions(false), 150)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setShowSuggestions(true);
+              }}
+              onKeyDown={handleSearchKeyDown}
+              placeholder="Type code (e.g. 251, 075, T251) or product name for instant suggestions..."
+              className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-8 text-sm outline-none focus:border-navy-700"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setShowSuggestions(false);
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                aria-label="Clear search"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+            {showSuggestions && search.trim().length >= 2 && (
+              <ProductSuggestionList
+                suggestions={searchSuggestions}
+                loading={loadingSuggestions}
+                query={search}
+                activeIndex={suggestionIdx}
+                mode="select"
+                onHighlight={setSuggestionIdx}
+                onSelect={handleSelectSearchSuggestion}
+              />
+            )}
           </div>
           <select
             value={categoryId}
