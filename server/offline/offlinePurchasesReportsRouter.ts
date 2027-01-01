@@ -94,6 +94,7 @@ const createPurchaseSchema = z.object({
         expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).or(z.literal('')).nullable().optional(),
         quantity: z.coerce.number().int().min(1),
         purchasePrice: z.coerce.number().min(0),
+        sellingPrice: z.coerce.number().min(0).optional(),
         gstRate: z.coerce.number().min(0).max(28),
       })
     )
@@ -424,6 +425,11 @@ export function registerOfflinePurchasesAndReports(router: Router): void {
               )
               .get(prod.id, it.batchNumber) as { id: string; current_quantity: number } | undefined;
 
+            const resolvedSellingPrice =
+              typeof it.sellingPrice === 'number' && it.sellingPrice > 0
+                ? it.sellingPrice.toFixed(2)
+                : prod.selling_price;
+
             let batchId: string;
             if (batchRow) {
               batchId = batchRow.id;
@@ -431,10 +437,18 @@ export function registerOfflinePurchasesAndReports(router: Router): void {
                 .prepare(
                   `UPDATE product_batches SET
                      current_quantity = current_quantity + ?, purchase_price = ?,
-                     expiry_date = COALESCE(?, expiry_date), sync_status = 'PENDING', updated_at = ?
+                     selling_price = ?, expiry_date = COALESCE(?, expiry_date),
+                     sync_status = 'PENDING', updated_at = ?
                    WHERE id = ?`
                 )
-                .run(it.quantity, it.purchasePrice.toFixed(2), it.expiryDate || null, nowIso, batchId);
+                .run(
+                  it.quantity,
+                  it.purchasePrice.toFixed(2),
+                  resolvedSellingPrice,
+                  it.expiryDate || null,
+                  nowIso,
+                  batchId
+                );
             } else {
               batchId = crypto.randomUUID();
               sqlite
@@ -450,7 +464,7 @@ export function registerOfflinePurchasesAndReports(router: Router): void {
                   it.batchNumber,
                   data.supplierId,
                   it.purchasePrice.toFixed(2),
-                  prod.selling_price,
+                  resolvedSellingPrice,
                   it.quantity,
                   it.quantity,
                   it.expiryDate || null,
@@ -463,9 +477,9 @@ export function registerOfflinePurchasesAndReports(router: Router): void {
             const nextStock = prevStock + it.quantity;
             sqlite
               .prepare(
-                `UPDATE products SET current_stock = ?, purchase_price = ?, updated_at = ? WHERE id = ?`
+                `UPDATE products SET current_stock = ?, purchase_price = ?, selling_price = ?, updated_at = ? WHERE id = ?`
               )
-              .run(nextStock, it.purchasePrice.toFixed(2), nowIso, prod.id);
+              .run(nextStock, it.purchasePrice.toFixed(2), resolvedSellingPrice, nowIso, prod.id);
 
             sqlite
               .prepare(

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import {
   Plus,
   Search,
@@ -13,9 +13,14 @@ import {
   AlertCircle,
   Pencil,
   Download,
+  Eye,
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { downloadUrl, formatDateIN, formatINR } from '@/lib/format';
+import {
+  ProductSuggestionList,
+  type ProductSuggestionItem,
+} from '@/components/ProductSuggestionList';
 
 interface PurchaseRow {
   id: string;
@@ -38,32 +43,48 @@ interface SupplierOption {
   name: string;
 }
 
-interface ProductOption {
-  id: string;
-  name: string;
-  partNumber: string;
-  purchasePrice: string;
-  gstRate: string;
-}
-
 interface PurchaseLineDraft {
   key: string;
   productId: string;
+  productQuery: string;
+  partNumber: string;
+  productName: string;
+  material: string;
   batchNumber: string;
   expiryDate: string;
   quantity: number;
   purchasePrice: number;
+  sellingPrice: number;
   gstRate: number;
+}
+
+interface PurchaseDetailItem {
+  id: string;
+  productName: string;
+  partNumber: string;
+  batchNumber: string;
+  expiryDate: string | null;
+  quantity: number;
+  purchasePrice: string;
+  gstRate: string;
+  taxableAmount: string;
+  taxAmount: string;
+  totalAmount: string;
 }
 
 function emptyLine(): PurchaseLineDraft {
   return {
     key: crypto.randomUUID(),
     productId: '',
+    productQuery: '',
+    partNumber: '',
+    productName: '',
+    material: '',
     batchNumber: '',
     expiryDate: '',
     quantity: 1,
     purchasePrice: 0,
+    sellingPrice: 0,
     gstRate: 5,
   };
 }
@@ -71,7 +92,6 @@ function emptyLine(): PurchaseLineDraft {
 export function PurchasesPage() {
   const [purchases, setPurchases] = useState<PurchaseRow[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
-  const [products, setProducts] = useState<ProductOption[]>([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -92,6 +112,19 @@ export function PurchasesPage() {
   const [invoicePdfName, setInvoicePdfName] = useState<string | null>(null);
   const [items, setItems] = useState<PurchaseLineDraft[]>([emptyLine()]);
   const [saving, setSaving] = useState(false);
+
+  // Live product code/name autocomplete across all 9,950+ products in Purchase rows
+  const [activeSuggest, setActiveSuggest] = useState<{ key: string; query: string } | null>(null);
+  const [lineSuggestions, setLineSuggestions] = useState<ProductSuggestionItem[]>([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [suggestionIdx, setSuggestionIdx] = useState(0);
+
+  // View purchase line items modal
+  const [viewingPurchase, setViewingPurchase] = useState<{
+    purchase: PurchaseRow;
+    items: PurchaseDetailItem[];
+  } | null>(null);
+  const [loadingView, setLoadingView] = useState(false);
 
   // Edit purchase metadata modal
   const [editingPurchase, setEditingPurchase] = useState<PurchaseRow | null>(null);
@@ -125,18 +158,101 @@ export function PurchasesPage() {
     return () => clearTimeout(t);
   }, [search]);
 
+  useEffect(() => {
+    const trimmed = activeSuggest?.query.trim() || '';
+    if (!activeSuggest || trimmed.length < 2) {
+      setLineSuggestions([]);
+      setLoadingSuggestions(false);
+      return;
+    }
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      setLoadingSuggestions(true);
+      try {
+        const looksLikeCode = /^(?:T\d{1,5}|\d{2,4})[A-Za-z]?(?:\.\d*[A-Za-z0-9-]*)?$/i.test(trimmed);
+        const params = new URLSearchParams({
+          search: trimmed,
+          compact: 'true',
+          limit: '10',
+          sortBy: looksLikeCode ? 'partNumber' : 'name',
+          sortDir: 'asc',
+        });
+        const res = await apiRequest<{ products: ProductSuggestionItem[] }>(
+          `/api/products?${params.toString()}`
+        );
+        if (!cancelled) {
+          setLineSuggestions(res.products);
+          setSuggestionIdx(0);
+        }
+      } catch {
+        if (!cancelled) setLineSuggestions([]);
+      } finally {
+        if (!cancelled) setLoadingSuggestions(false);
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [activeSuggest]);
+
   async function openNewPurchase() {
     setFeedback(null);
     setModalOpen(true);
     try {
-      const [supRes, prodRes] = await Promise.all([
-        apiRequest<{ suppliers: SupplierOption[] }>('/api/suppliers'),
-        apiRequest<{ products: ProductOption[] }>('/api/products?limit=200'),
-      ]);
+      const supRes = await apiRequest<{ suppliers: SupplierOption[] }>('/api/suppliers');
       setSuppliers(supRes.suppliers);
-      setProducts(prodRes.products);
     } catch {
       // handled on save
+    }
+  }
+
+  function applySuggestionToPurchaseLine(key: string, prod: ProductSuggestionItem) {
+    updateLine(key, {
+      productId: prod.id,
+      productQuery: `${prod.partNumber} — ${prod.name}`,
+      partNumber: prod.partNumber,
+      productName: prod.name,
+      material: prod.material || (/^T\d/i.test(prod.partNumber) ? 'Titanium' : 'SS 316L'),
+      purchasePrice: Number(prod.purchasePrice || 0),
+      sellingPrice: Number(prod.sellingPrice || 0),
+      gstRate: Number(prod.gstRate || 5),
+    });
+    setActiveSuggest(null);
+    setLineSuggestions([]);
+  }
+
+  function handleLineKeyDown(key: string, e: KeyboardEvent<HTMLInputElement>) {
+    if (!activeSuggest || activeSuggest.key !== key || lineSuggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSuggestionIdx((prev) => (prev + 1) % lineSuggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSuggestionIdx((prev) => (prev - 1 + lineSuggestions.length) % lineSuggestions.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const chosen = lineSuggestions[suggestionIdx];
+      if (chosen) applySuggestionToPurchaseLine(key, chosen);
+    } else if (e.key === 'Escape') {
+      setActiveSuggest(null);
+    }
+  }
+
+  async function openViewPurchase(p: PurchaseRow) {
+    setLoadingView(true);
+    try {
+      const res = await apiRequest<{ purchase: PurchaseRow; items: PurchaseDetailItem[] }>(
+        `/api/purchases/${p.id}`
+      );
+      setViewingPurchase({ purchase: { ...p, ...res.purchase }, items: res.items });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to load purchase items.',
+      });
+    } finally {
+      setLoadingView(false);
     }
   }
 
@@ -166,6 +282,14 @@ export function PurchasesPage() {
 
   async function handleSavePurchase(e: FormEvent) {
     e.preventDefault();
+    const missingProd = items.findIndex((it) => !it.productId);
+    if (missingProd >= 0) {
+      setFeedback({
+        type: 'error',
+        text: `Row #${missingProd + 1}: Select a product from the live suggestion dropdown before saving.`,
+      });
+      return;
+    }
     setSaving(true);
     setFeedback(null);
     try {
@@ -186,6 +310,7 @@ export function PurchasesPage() {
             expiryDate: it.expiryDate || null,
             quantity: Number(it.quantity),
             purchasePrice: Number(it.purchasePrice),
+            sellingPrice: Number(it.sellingPrice) > 0 ? Number(it.sellingPrice) : undefined,
             gstRate: Number(it.gstRate),
           })),
         }),
@@ -422,6 +547,15 @@ export function PurchasesPage() {
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={loadingView}
+                          onClick={() => void openViewPurchase(p)}
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-navy-900"
+                          title="View purchased product rows"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
                         {p.hasPdf && (
                           <button
                             type="button"
@@ -474,7 +608,7 @@ export function PurchasesPage() {
       {/* New Purchase Entry Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl bg-white shadow-xl">
+          <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-xl bg-white shadow-xl">
             <div className="sticky top-0 flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4">
               <h2 className="text-lg font-bold text-navy-900">New Purchase Entry (Stock Inward)</h2>
               <button
@@ -578,120 +712,205 @@ export function PurchasesPage() {
                 </div>
               </div>
 
-              {/* Purchase Items */}
+              {/* Purchase Items with Live Code Autocomplete & Both Purchase (SD) + Sale (MRP) Rates */}
               <div className="space-y-2">
-                <h3 className="text-xs font-bold uppercase text-navy-900">Purchased Products</h3>
-                <div className="overflow-x-auto">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase text-navy-900">
+                      Purchased Products (Type SS 316L / Titanium Code or Name)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Searches all 9,950+ products. Auto-fills SD Purchase Cost &amp; Sale (MRP) — both editable.
+                    </p>
+                  </div>
+                </div>
+                <div className={activeSuggest ? 'overflow-visible pb-60' : 'overflow-x-auto'}>
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-50 uppercase text-slate-600">
                       <tr>
-                        <th className="px-2 py-2 min-w-[210px]">Product</th>
+                        <th className="px-2 py-2 min-w-[260px]">Code / Product *</th>
                         <th className="px-2 py-2 w-28">Batch No. *</th>
                         <th className="px-2 py-2 w-32">Expiry (Opt)</th>
                         <th className="px-2 py-2 w-18">Qty</th>
-                        <th className="px-2 py-2 w-24">Buy Rate (₹)</th>
-                        <th className="px-2 py-2 w-18">GST %</th>
+                        <th className="px-2 py-2 w-24">Purchase (₹)</th>
+                        <th className="px-2 py-2 w-24">Sale / MRP (₹)</th>
+                        <th className="px-2 py-2 w-16">GST %</th>
+                        <th className="px-2 py-2 text-right w-24">Line Total</th>
                         <th className="px-2 py-2 w-8"></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {items.map((it) => (
-                        <tr key={it.key}>
-                          <td className="px-2 py-2">
-                            <select
-                              required
-                              value={it.productId}
-                              onChange={(e) => {
-                                const prod = products.find((p) => p.id === e.target.value);
-                                updateLine(it.key, {
-                                  productId: e.target.value,
-                                  purchasePrice: prod ? Number(prod.purchasePrice) : 0,
-                                  gstRate: prod ? Number(prod.gstRate) : 5,
-                                });
-                              }}
-                              className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs"
-                            >
-                              <option value="">Select product...</option>
-                              {products.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.partNumber} — {p.name}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                          <td className="px-2 py-2">
-                            <input
-                              required
-                              value={it.batchNumber}
-                              onChange={(e) => updateLine(it.key, { batchNumber: e.target.value })}
-                              placeholder="BATCH-01"
-                              className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
-                            />
-                          </td>
-                          <td className="px-2 py-2">
-                            <input
-                              type="date"
-                              value={it.expiryDate}
-                              onChange={(e) => updateLine(it.key, { expiryDate: e.target.value })}
-                              className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
-                            />
-                          </td>
-                          <td className="px-2 py-2">
-                            <input
-                              type="number"
-                              min={1}
-                              required
-                              value={it.quantity}
-                              onChange={(e) =>
-                                updateLine(it.key, { quantity: Number(e.target.value) })
-                              }
-                              className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
-                            />
-                          </td>
-                          <td className="px-2 py-2">
-                            <input
-                              type="number"
-                              step="0.01"
-                              min={0}
-                              required
-                              value={it.purchasePrice}
-                              onChange={(e) =>
-                                updateLine(it.key, { purchasePrice: Number(e.target.value) })
-                              }
-                              className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
-                            />
-                          </td>
-                          <td className="px-2 py-2">
-                            <input
-                              type="number"
-                              step="0.5"
-                              min={0}
-                              max={28}
-                              required
-                              value={it.gstRate}
-                              onChange={(e) =>
-                                updateLine(it.key, { gstRate: Number(e.target.value) })
-                              }
-                              className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
-                            />
-                          </td>
-                          <td className="px-2 py-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setItems((prev) =>
-                                  prev.length <= 1
-                                    ? [emptyLine()]
-                                    : prev.filter((x) => x.key !== it.key)
-                                )
-                              }
-                              className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {items.map((it) => {
+                        const isTi = Boolean(
+                          it.material?.toLowerCase().includes('titan') ||
+                            /^T\d/i.test(it.partNumber || '')
+                        );
+                        const lineTaxable = (Number(it.quantity) || 0) * (Number(it.purchasePrice) || 0);
+                        const lineTotal = lineTaxable + (lineTaxable * (Number(it.gstRate) || 0)) / 100;
+                        return (
+                          <tr
+                            key={it.key}
+                            className={`align-top ${
+                              it.productId
+                                ? isTi
+                                  ? 'border-l-4 border-l-purple-600'
+                                  : 'border-l-4 border-l-sky-600'
+                                : ''
+                            }`}
+                          >
+                            <td className="px-2 py-2">
+                              <div className="relative">
+                                <input
+                                  required
+                                  value={it.productQuery}
+                                  onFocus={() =>
+                                    setActiveSuggest({ key: it.key, query: it.productQuery })
+                                  }
+                                  onBlur={() =>
+                                    window.setTimeout(
+                                      () =>
+                                        setActiveSuggest((curr) =>
+                                          curr?.key === it.key ? null : curr
+                                        ),
+                                      150
+                                    )
+                                  }
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    updateLine(it.key, {
+                                      productQuery: val,
+                                      productId: '',
+                                      partNumber: '',
+                                      productName: '',
+                                      material: '',
+                                    });
+                                    setActiveSuggest({ key: it.key, query: val });
+                                  }}
+                                  onKeyDown={(e) => handleLineKeyDown(it.key, e)}
+                                  placeholder="Type code (251, T251, 075) or name..."
+                                  className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                                />
+                                {activeSuggest?.key === it.key &&
+                                  activeSuggest.query.trim().length >= 2 && (
+                                    <ProductSuggestionList
+                                      suggestions={lineSuggestions}
+                                      loading={loadingSuggestions}
+                                      query={activeSuggest.query}
+                                      activeIndex={suggestionIdx}
+                                      mode="select"
+                                      compact
+                                      onHighlight={setSuggestionIdx}
+                                      onSelect={(p) => applySuggestionToPurchaseLine(it.key, p)}
+                                    />
+                                  )}
+                              </div>
+                              {it.productId && (
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 font-bold uppercase ${
+                                      isTi
+                                        ? 'bg-purple-100 text-purple-800'
+                                        : 'bg-sky-100 text-sky-800'
+                                    }`}
+                                  >
+                                    {isTi ? 'Titanium' : 'SS 316L'}
+                                  </span>
+                                  <span className="font-mono font-bold text-slate-800">
+                                    {it.partNumber}
+                                  </span>
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-2 py-2">
+                              <input
+                                required
+                                value={it.batchNumber}
+                                onChange={(e) => updateLine(it.key, { batchNumber: e.target.value })}
+                                placeholder="BATCH-01"
+                                className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <input
+                                type="date"
+                                value={it.expiryDate}
+                                onChange={(e) => updateLine(it.key, { expiryDate: e.target.value })}
+                                className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <input
+                                type="number"
+                                min={1}
+                                required
+                                value={it.quantity}
+                                onChange={(e) =>
+                                  updateLine(it.key, { quantity: Number(e.target.value) })
+                                }
+                                className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                required
+                                value={it.purchasePrice}
+                                onChange={(e) =>
+                                  updateLine(it.key, { purchasePrice: Number(e.target.value) })
+                                }
+                                className="w-full rounded border border-emerald-300 bg-emerald-50/30 px-2 py-1.5 text-xs font-semibold text-emerald-900"
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min={0}
+                                value={it.sellingPrice}
+                                onChange={(e) =>
+                                  updateLine(it.key, { sellingPrice: Number(e.target.value) })
+                                }
+                                placeholder="MRP"
+                                className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold text-navy-900"
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min={0}
+                                max={28}
+                                required
+                                value={it.gstRate}
+                                onChange={(e) =>
+                                  updateLine(it.key, { gstRate: Number(e.target.value) })
+                                }
+                                className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs"
+                              />
+                            </td>
+                            <td className="px-2 py-2.5 text-right font-semibold text-slate-900">
+                              {formatINR(lineTotal)}
+                            </td>
+                            <td className="px-2 py-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setItems((prev) =>
+                                    prev.length <= 1
+                                      ? [emptyLine()]
+                                      : prev.filter((x) => x.key !== it.key)
+                                  )
+                                }
+                                className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -727,6 +946,80 @@ export function PurchasesPage() {
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* View Purchase Items Modal */}
+      {viewingPurchase && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-xl bg-white shadow-xl">
+            <div className="sticky top-0 flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4">
+              <div>
+                <h2 className="text-base font-bold text-navy-900">
+                  Purchase Bill #{viewingPurchase.purchase.purchaseInvoiceNumber}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {viewingPurchase.purchase.supplierName} •{' '}
+                  {formatDateIN(viewingPurchase.purchase.purchaseDate)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingPurchase(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 uppercase text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2">Code No.</th>
+                      <th className="px-3 py-2">Product</th>
+                      <th className="px-3 py-2">Batch</th>
+                      <th className="px-3 py-2 text-right">Qty</th>
+                      <th className="px-3 py-2 text-right">Purchase Rate</th>
+                      <th className="px-3 py-2 text-right">GST</th>
+                      <th className="px-3 py-2 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {viewingPurchase.items.map((row) => (
+                      <tr key={row.id}>
+                        <td className="px-3 py-2 font-mono font-semibold text-slate-800">
+                          {row.partNumber}
+                        </td>
+                        <td className="px-3 py-2 font-medium text-navy-900">{row.productName}</td>
+                        <td className="px-3 py-2 font-mono text-slate-600">
+                          {row.batchNumber}
+                          {row.expiryDate ? ` (Exp ${formatDateIN(row.expiryDate)})` : ''}
+                        </td>
+                        <td className="px-3 py-2 text-right font-semibold">{row.quantity}</td>
+                        <td className="px-3 py-2 text-right">{formatINR(row.purchasePrice)}</td>
+                        <td className="px-3 py-2 text-right">
+                          {Number(row.gstRate)}% ({formatINR(row.taxAmount)})
+                        </td>
+                        <td className="px-3 py-2 text-right font-bold text-navy-900">
+                          {formatINR(row.totalAmount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="flex items-center justify-between border-t border-slate-200 pt-3 text-sm">
+                <span className="text-slate-600">
+                  Taxable: {formatINR(viewingPurchase.purchase.taxableAmount)} + Tax:{' '}
+                  {formatINR(viewingPurchase.purchase.totalTax)}
+                </span>
+                <span className="font-bold text-navy-900">
+                  Grand Total: {formatINR(viewingPurchase.purchase.grandTotal)}
+                </span>
+              </div>
+            </div>
           </div>
         </div>
       )}

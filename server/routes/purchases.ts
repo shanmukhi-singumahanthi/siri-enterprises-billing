@@ -28,6 +28,7 @@ const purchaseItemInputSchema = z.object({
   expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).or(z.literal('')).nullable().optional(),
   quantity: z.coerce.number().int().min(1, 'Quantity must be at least 1'),
   purchasePrice: z.coerce.number().min(0),
+  sellingPrice: z.coerce.number().min(0).optional(),
   gstRate: z.coerce.number().min(0).max(28),
 });
 
@@ -319,6 +320,11 @@ purchasesRouter.post(
           )
           .limit(1);
 
+        const resolvedSellingPrice =
+          typeof input.sellingPrice === 'number' && input.sellingPrice > 0
+            ? input.sellingPrice.toFixed(2)
+            : prod.sellingPrice;
+
         let batchId: string;
         if (existingBatches.length > 0) {
           const b = existingBatches[0];
@@ -327,6 +333,10 @@ purchasesRouter.post(
             .set({
               currentQuantity: b.currentQuantity + calc.quantity,
               purchasePrice: calc.rate.toFixed(2),
+              sellingPrice:
+                typeof input.sellingPrice === 'number' && input.sellingPrice > 0
+                  ? input.sellingPrice.toFixed(2)
+                  : b.sellingPrice,
               expiryDate: input.expiryDate || b.expiryDate,
               supplierId: supplier.id,
               updatedAt: new Date(),
@@ -342,7 +352,7 @@ purchasesRouter.post(
               batchNumber: input.batchNumber,
               supplierId: supplier.id,
               purchasePrice: calc.rate.toFixed(2),
-              sellingPrice: prod.sellingPrice,
+              sellingPrice: resolvedSellingPrice,
               openingQuantity: calc.quantity,
               currentQuantity: calc.quantity,
               expiryDate: input.expiryDate || null,
@@ -375,6 +385,9 @@ purchasesRouter.post(
           .set({
             currentStock: newStock,
             purchasePrice: calc.rate.toFixed(2),
+            ...(typeof input.sellingPrice === 'number' && input.sellingPrice > 0
+              ? { sellingPrice: input.sellingPrice.toFixed(2) }
+              : {}),
             defaultSupplierId: prod.defaultSupplierId || supplier.id,
             updatedAt: new Date(),
           })

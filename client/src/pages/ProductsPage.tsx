@@ -740,8 +740,10 @@ export function ProductsPage() {
                 <option value="name:desc">Sort: Name (Z–A)</option>
                 <option value="currentStock:asc">Sort: Stock (Low → High)</option>
                 <option value="currentStock:desc">Sort: Stock (High → Low)</option>
-                <option value="sellingPrice:desc">Sort: Price (High → Low)</option>
-                <option value="sellingPrice:asc">Sort: Price (Low → High)</option>
+                <option value="sellingPrice:desc">Sort: Sale / MRP (High → Low)</option>
+                <option value="sellingPrice:asc">Sort: Sale / MRP (Low → High)</option>
+                <option value="purchasePrice:desc">Sort: Purchase / SD (High → Low)</option>
+                <option value="purchasePrice:asc">Sort: Purchase / SD (Low → High)</option>
                 <option value="createdAt:desc">Sort: Newest Added</option>
               </select>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer">
@@ -816,16 +818,26 @@ export function ProductsPage() {
                       {p.currentStock} {p.unit}
                     </span>
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                    <span>HSN: {p.hsnSacCode} • GST {Number(p.gstRate)}%</span>
-                    <div className="text-right">
-                      <div className="font-bold text-slate-900">
-                        MRP: {formatINR(p.sellingPrice)}
+                  <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2 text-xs">
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase text-emerald-700">
+                        Purchase (SD)
                       </div>
-                      <div className="text-[11px] font-medium text-emerald-700">
-                        SD Purchase: {formatINR(p.purchasePrice)}
+                      <div className="font-bold text-emerald-800">
+                        {formatINR(p.purchasePrice)}
                       </div>
                     </div>
+                    <div className="text-right">
+                      <div className="text-[10px] font-semibold uppercase text-slate-500">
+                        Sale (MRP)
+                      </div>
+                      <div className="font-bold text-navy-900">
+                        {formatINR(p.sellingPrice)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    HSN: {p.hsnSacCode} • GST {Number(p.gstRate)}%
                   </div>
                   <div className="grid grid-cols-4 gap-1.5 pt-1">
                     <button
@@ -870,7 +882,8 @@ export function ProductsPage() {
                 <th className="px-4 py-3">Product &amp; Specs</th>
                 <th className="px-4 py-3">Code No. &amp; Material</th>
                 <th className="px-4 py-3">Category / HSN</th>
-                <th className="px-4 py-3 text-right">MRP / SD Purchase</th>
+                <th className="px-4 py-3 text-right">Purchase (SD)</th>
+                <th className="px-4 py-3 text-right">Sale (MRP)</th>
                 <th className="px-4 py-3 text-right">GST</th>
                 <th className="px-4 py-3 text-right">Stock</th>
                 <th className="px-4 py-3 text-right">Actions</th>
@@ -879,13 +892,13 @@ export function ProductsPage() {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center">
+                  <td colSpan={8} className="px-4 py-10 text-center">
                     <Loader2 className="mx-auto h-5 w-5 animate-spin text-navy-900" />
                   </td>
                 </tr>
               ) : products.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center">
+                  <td colSpan={8} className="px-4 py-12 text-center">
                     <Package className="mx-auto h-8 w-8 text-slate-300" />
                     <p className="mt-2 text-sm font-medium text-slate-600">No products found</p>
                     <p className="text-xs text-slate-400">
@@ -932,11 +945,13 @@ export function ProductsPage() {
                         <div className="font-mono text-slate-500">HSN: {p.hsnSacCode}</div>
                       </td>
                       <td className="px-4 py-3 text-right text-xs">
-                        <div className="font-semibold text-slate-900">
-                          MRP: {formatINR(p.sellingPrice)}
+                        <div className="font-semibold text-emerald-700">
+                          {formatINR(p.purchasePrice)}
                         </div>
-                        <div className="font-medium text-emerald-700">
-                          SD Cost: {formatINR(p.purchasePrice)}
+                      </td>
+                      <td className="px-4 py-3 text-right text-xs">
+                        <div className="font-semibold text-slate-900">
+                          {formatINR(p.sellingPrice)}
                         </div>
                       </td>
                       <td className="px-4 py-3 text-right text-xs font-medium text-slate-700">

@@ -592,6 +592,15 @@ export function NewBillPage() {
     [items]
   );
 
+  const estimatedPurchaseCost = useMemo(
+    () =>
+      items.reduce(
+        (sum, it) => sum + (Number(it.purchasePrice) || 0) * (Number(it.quantity) || 0),
+        0
+      ),
+    [items]
+  );
+
   // Quick lookup for showing "In Cart" & inline stepper on product cards
   const cartItemByProductAndBatch = useMemo(() => {
     const map = new Map<string, BillCartItem>();
@@ -1740,11 +1749,11 @@ export function NewBillPage() {
                       </div>
                     </div>
 
-                    {/* Rate, Discount, GST */}
+                    {/* Purchase Cost (SD) Reference + Sale Rate, Discount, GST */}
                     <div className="grid grid-cols-3 gap-2">
                       <div>
                         <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
-                          Rate (₹)
+                          Sale Rate (₹)
                         </label>
                         <input
                           type="text"
@@ -1754,28 +1763,29 @@ export function NewBillPage() {
                           onBlur={() => handleRateBlur(it.key)}
                           className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm font-semibold"
                         />
-                        {((it.mrpPrice ?? 0) > 0 || (it.purchasePrice ?? 0) > 0) && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {(it.mrpPrice ?? 0) > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => applyQuickRate(it.key, it.mrpPrice!)}
-                                className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-300"
-                              >
-                                MRP ₹{it.mrpPrice}
-                              </button>
-                            )}
-                            {(it.purchasePrice ?? 0) > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => applyQuickRate(it.key, it.purchasePrice!)}
-                                className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-200"
-                              >
-                                SD ₹{it.purchasePrice}
-                              </button>
-                            )}
-                          </div>
-                        )}
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          <span className="text-[10px] font-medium text-emerald-700">
+                            Buy: {formatINR(it.purchasePrice ?? 0)}
+                          </span>
+                          {(it.mrpPrice ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => applyQuickRate(it.key, it.mrpPrice!)}
+                              className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-300"
+                            >
+                              MRP ₹{it.mrpPrice}
+                            </button>
+                          )}
+                          {(it.purchasePrice ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => applyQuickRate(it.key, it.purchasePrice!)}
+                              className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-200"
+                            >
+                              SD
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div>
                         <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
@@ -1838,7 +1848,8 @@ export function NewBillPage() {
                     <th className="px-2 py-2.5 w-24">HSN/SAC</th>
                     <th className="px-2 py-2.5 w-20">Unit</th>
                     <th className="px-2 py-2.5 w-36 min-w-[144px] text-center">Qty</th>
-                    <th className="px-2 py-2.5 w-28">Rate (₹)</th>
+                    <th className="px-2 py-2.5 w-24 text-right">Purchase (SD)</th>
+                    <th className="px-2 py-2.5 w-28">Sale Rate (₹)</th>
                     <th className="px-2 py-2.5 w-16">Disc %</th>
                     <th className="px-2 py-2.5 w-20">GST %</th>
                     <th className="px-2 py-2.5 text-right w-28">Line Total</th>
@@ -2104,6 +2115,21 @@ export function NewBillPage() {
                             );
                           })()}
                         </td>
+                        <td className="px-2 py-2.5 text-right">
+                          <div className="font-semibold text-emerald-700">
+                            {formatINR(it.purchasePrice ?? 0)}
+                          </div>
+                          {(it.purchasePrice ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => applyQuickRate(it.key, it.purchasePrice!)}
+                              className="mt-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                              title="Use SD Purchase Cost as Sale Rate"
+                            >
+                              Use SD
+                            </button>
+                          )}
+                        </td>
                         <td className="px-2 py-2 space-y-1">
                           <input
                             type="text"
@@ -2114,29 +2140,15 @@ export function NewBillPage() {
                             onBlur={() => handleRateBlur(it.key)}
                             className="w-full rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold"
                           />
-                          {((it.mrpPrice ?? 0) > 0 || (it.purchasePrice ?? 0) > 0) && (
-                            <div className="flex flex-wrap gap-1">
-                              {(it.mrpPrice ?? 0) > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => applyQuickRate(it.key, it.mrpPrice!)}
-                                  className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-200"
-                                  title="Use MRP selling price"
-                                >
-                                  MRP
-                                </button>
-                              )}
-                              {(it.purchasePrice ?? 0) > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => applyQuickRate(it.key, it.purchasePrice!)}
-                                  className="rounded bg-emerald-50 px-1 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
-                                  title={`Use SD cost ₹${it.purchasePrice}`}
-                                >
-                                  SD ₹{it.purchasePrice}
-                                </button>
-                              )}
-                            </div>
+                          {(it.mrpPrice ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => applyQuickRate(it.key, it.mrpPrice!)}
+                              className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-200"
+                              title={`Use MRP ₹${it.mrpPrice}`}
+                            >
+                              MRP ₹{it.mrpPrice}
+                            </button>
                           )}
                         </td>
                         <td className="px-2 py-2">
@@ -2225,8 +2237,14 @@ export function NewBillPage() {
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs lg:col-span-5 space-y-2.5 text-sm">
+          {estimatedPurchaseCost > 0 && (
+            <div className="flex justify-between rounded-lg bg-emerald-50/70 px-2.5 py-1.5 text-xs text-emerald-800">
+              <span className="font-medium">Purchase Cost (SD — Internal Reference)</span>
+              <span className="font-bold">{formatINR(estimatedPurchaseCost)}</span>
+            </div>
+          )}
           <div className="flex justify-between text-slate-600">
-            <span>Subtotal</span>
+            <span>Sale Subtotal</span>
             <span>{formatINR(summary.subtotal)}</span>
           </div>
           {summary.totalDiscount > 0 && (
